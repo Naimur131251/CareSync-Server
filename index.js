@@ -124,3 +124,162 @@ const SLOT_TIMES = [
   ['09:00', '09:30'], ['10:00', '10:30'], ['11:30', '12:00'],
   ['16:00', '16:30'], ['17:30', '18:00'], ['19:00', '19:30'],
 ];
+
+function buildSeed() {
+  const departments = DEPARTMENTS.map(([name, icon, description], i) => ({
+    id: `dept-${i + 1}`, name, icon, description,
+  }));
+  const clinics = CLINICS.map(([name, city, address, phone, depts, rating], i) => ({
+    id: `clinic-${i + 1}`, name, city, address, phone, departments: depts, rating,
+    image: `https://picsum.photos/seed/caresync-clinic-${i + 1}/800/500`,
+  }));
+  const doctors = DOCTOR_ROWS.map((row, i) => {
+    const [name, department, specialty, fee, rating, reviewsCount, clinicIdx, experience, img, qualifications, status, verified] = row;
+    const clinic = clinics[clinicIdx];
+    return {
+      id: `doc-${i + 1}`, name, image: `https://i.pravatar.cc/300?img=${img}`,
+      department, specialty, qualifications, bmdc: `BMDC-A-${48213 + i * 137}`,
+      fee, rating, reviewsCount, clinic: clinic.name, city: clinic.city,
+      location: clinic.address, experience,
+      about: `${name} is a ${specialty.toLowerCase()} with ${experience} of clinical experience, currently practising at ${clinic.name}, ${clinic.city}. Known for patient-centred care, clear explanations and evidence-based treatment in ${department.toLowerCase()}.`,
+      verified, status, userId: i === 0 ? 'user-operator' : null,
+    };
+  });
+  const testimonials = TESTIMONIAL_ROWS.map(([name, location, rating, text, doctorName], i) => ({
+    id: `testimonial-${i + 1}`, name, location, rating, text, doctorName,
+  }));
+  const users = [
+    {
+      id: 'user-admin', name: 'CareSync Admin', email: 'admin@caresync.com',
+      password: bcrypt.hashSync('Admin@123', 10), role: 'admin',
+      image: 'https://i.pravatar.cc/300?img=8', bio: 'CareSync platform administrator.',
+      phone: '+880 1700-000001', doctorId: null,
+    },
+    {
+      id: 'user-operator', name: doctors[0].name, email: 'doctor@caresync.com',
+      password: bcrypt.hashSync('Doctor@123', 10), role: 'operator',
+      image: doctors[0].image, bio: doctors[0].about, phone: '+880 1700-000002', doctorId: 'doc-1',
+    },
+    {
+      id: 'user-patient', name: 'Rahim Uddin', email: 'patient@caresync.com',
+      password: bcrypt.hashSync('Patient@123', 10), role: 'patient',
+      image: 'https://i.pravatar.cc/300?img=11', bio: 'CareSync patient from Dhaka.',
+      phone: '+880 1700-000003', doctorId: null,
+    },
+  ];
+
+  // Slots: next 7 days (never past), 3 per day per approved doctor.
+  const slots = [];
+  doctors.filter((d) => d.status === 'approved').forEach((doctor, di) => {
+    for (let day = 1; day <= 7; day++) {
+      for (let k = 0; k < 3; k++) {
+        const [startTime, endTime] = SLOT_TIMES[(di + day + k * 2) % SLOT_TIMES.length];
+        slots.push({
+          id: `slot-${doctor.id}-${day}-${k}`, doctorId: doctor.id, doctorName: doctor.name,
+          clinic: doctor.clinic, date: todayStr(day), startTime, endTime,
+          fee: doctor.fee, mode: (di + day + k) % 3 === 0 ? 'Online' : 'In-Person', status: 'available',
+        });
+      }
+    }
+  });
+
+  const reviews = [];
+  doctors.forEach((doctor, di) => {
+    for (let k = 0; k < 2 + (di % 2); k++) {
+      const [patientName, rating, comment] = REVIEW_TEMPLATES[(di + k * 2) % REVIEW_TEMPLATES.length];
+      reviews.push({
+        id: `review-${doctor.id}-${k + 1}`, doctorId: doctor.id, name: patientName, patientName,
+        rating, comment, text: comment, date: todayStr(-(7 + di * 3 + k * 11)),
+      });
+    }
+  });
+
+  // Sample appointments + payments so analytics / history are non-empty.
+  const appointments = [];
+  const payments = [];
+  let seq = 0;
+  const addAppointment = ({ patientId, patientName, patientEmail, patientPhone = '+880 1700-000003', doctor, slot = null, date, startTime, endTime, mode, status, paymentStatus, symptoms, prescription = '', notes = '', attendance = '' }) => {
+    seq += 1;
+    const txn = `TXNSEED${String(seq).padStart(4, '0')}`;
+    const appt = {
+      id: `appt-seed-${seq}`, patientId, patientName, patientEmail, patientPhone,
+      doctorId: doctor.id, doctorName: doctor.name, department: doctor.department,
+      clinic: doctor.clinic, bmdc: doctor.bmdc, slotId: slot ? slot.id : null,
+      date, startTime, endTime, mode, fee: doctor.fee, status, paymentStatus,
+      symptoms, prescription, notes, attendance, transactionId: txn,
+      createdAt: `${date}T${startTime}:00.000Z`,
+    };
+    appointments.push(appt);
+    payments.push({
+      id: `pay-seed-${seq}`, transactionId: txn, appointmentId: appt.id, patientId, patientName,
+      doctorName: doctor.name, doctorId: doctor.id, amount: doctor.fee,
+      status: paymentStatus === 'Paid' ? 'Paid' : 'Unpaid', method: 'Demo',
+      createdAt: appt.createdAt,
+    });
+    if (slot) slot.status = 'booked';
+    return appt;
+  };
+
+  const opDoctor = doctors[0];
+  const completedPatients = [
+    ['Karim Sheikh', 'karim@example.com'], ['Shirin Akter', 'shirin@example.com'],
+    ['Naimul Islam', 'naimul@example.com'], ['Mousumi Das', 'mousumi@example.com'],
+    ['Rafiqul Islam', 'rafiqul@example.com'], ['Tania Rahman', 'tania@example.com'],
+    ['Sumon Ali', 'sumon@example.com'], ['Fatema Begum', 'fatema@example.com'],
+  ];
+  [-5, -12, -20, -35, -45, -55, -65, -78].forEach((offset, i) => {
+    const [patientName, patientEmail] = completedPatients[i];
+    addAppointment({
+      patientId: `patient-sample-${i + 1}`, patientName, patientEmail, doctor: opDoctor,
+      date: todayStr(offset), startTime: '10:00', endTime: '10:30', mode: i % 2 ? 'Online' : 'In-Person',
+      status: 'Completed', paymentStatus: 'Paid', symptoms: 'Chest discomfort and high blood pressure follow-up.',
+      prescription: 'Tab. Amlodipine 5mg — 1+0+1 after meal for 30 days. Low-salt diet, daily 30-minute walk.',
+      notes: 'BP controlled. Review after one month with lipid profile.', attendance: 'Present',
+    });
+  });
+  // Test patient: 1 Completed (with prescription) with the operator doctor.
+  addAppointment({
+    patientId: 'user-patient', patientName: 'Rahim Uddin', patientEmail: 'patient@caresync.com', doctor: opDoctor,
+    date: todayStr(-9), startTime: '11:30', endTime: '12:00', mode: 'In-Person',
+    status: 'Completed', paymentStatus: 'Paid', symptoms: 'Occasional palpitations and breathlessness on exertion.',
+    prescription: 'Tab. Bisoprolol 2.5mg — 1+0+0 in the morning. ECG and echocardiogram advised.',
+    notes: 'ECG normal sinus rhythm. Follow up in 2 weeks.', attendance: 'Present',
+  });
+  // Upcoming confirmed/pending appointments on real generated slots (marked booked).
+  const slotFor = (doctorId, day, k) => slots.find((s) => s.doctorId === doctorId && s.date === todayStr(day) && s.id.endsWith(`-${k}`) && s.status === 'available');
+  const patientSlot = slotFor('doc-1', 2, 0);
+  addAppointment({
+    patientId: 'user-patient', patientName: 'Rahim Uddin', patientEmail: 'patient@caresync.com', doctor: opDoctor,
+    slot: patientSlot, date: patientSlot.date, startTime: patientSlot.startTime, endTime: patientSlot.endTime,
+    mode: patientSlot.mode, status: 'Confirmed', paymentStatus: 'Paid',
+    symptoms: 'Follow-up visit for palpitations, bringing ECG report.',
+  });
+  const queueSlot = slotFor('doc-1', 1, 1);
+  addAppointment({
+    patientId: 'patient-sample-9', patientName: 'Hasan Mahmud', patientEmail: 'hasan@example.com', doctor: opDoctor,
+    slot: queueSlot, date: queueSlot.date, startTime: queueSlot.startTime, endTime: queueSlot.endTime,
+    mode: queueSlot.mode, status: 'Confirmed', paymentStatus: 'Paid', symptoms: 'Routine cardiac checkup.',
+  });
+  const pendingSlot = slotFor('doc-1', 3, 2);
+  addAppointment({
+    patientId: 'patient-sample-10', patientName: 'Ayesha Siddiqua', patientEmail: 'ayesha@example.com', doctor: opDoctor,
+    slot: pendingSlot, date: pendingSlot.date, startTime: pendingSlot.startTime, endTime: pendingSlot.endTime,
+    mode: pendingSlot.mode, status: 'Pending', paymentStatus: 'Unpaid', symptoms: 'High blood pressure, needs review.',
+  });
+
+  const wishlist = [{ id: 'wish-seed-1', patientId: 'user-patient', doctorId: 'doc-6', createdAt: new Date().toISOString() }];
+  const tickets = [
+    {
+      id: 'ticket-seed-1', name: 'Sumon Ali', email: 'sumon@example.com', subject: 'Payment confirmation delay',
+      message: 'I paid for my appointment but confirmation took a few minutes. It is resolved now, just informing you.',
+      status: 'Open', createdAt: new Date().toISOString(),
+    },
+    {
+      id: 'ticket-seed-2', name: 'Ruma Akter', email: 'ruma@example.com', subject: 'Request: more Sylhet doctors',
+      message: 'Please add more gynecology doctors in Sylhet. Thank you for the great service.',
+      status: 'Open', createdAt: new Date().toISOString(),
+    },
+  ];
+
+  return { users, doctors, departments, clinics, testimonials, slots, reviews, appointments, payments, wishlist, tickets };
+}
