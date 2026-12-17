@@ -356,3 +356,74 @@ const store = {
     return memory[name].filter((d) => matches(d, query)).length;
   },
 };
+
+async function seedMongoIfEmpty() {
+  const userCount = await db.collection('users').countDocuments();
+  if (userCount > 0) {
+    // Keep bookable slots fresh across restarts: if no upcoming slots remain,
+    // generate a new week for approved doctors.
+    const upcoming = await db.collection('slots').countDocuments({ date: { $gte: todayStr(0) } });
+    if (upcoming === 0) {
+      const doctors = (await db.collection('doctors').find({ status: 'approved' }).toArray()).map(toApi);
+      const fresh = [];
+      doctors.forEach((doctor, di) => {
+        for (let day = 1; day <= 7; day++) {
+          for (let k = 0; k < 3; k++) {
+            const [startTime, endTime] = SLOT_TIMES[(di + day + k * 2) % SLOT_TIMES.length];
+            fresh.push({
+              doctorId: doctor.id, doctorName: doctor.name, clinic: doctor.clinic,
+              date: todayStr(day), startTime, endTime, fee: doctor.fee,
+              mode: (di + day + k) % 3 === 0 ? 'Online' : 'In-Person', status: 'available',
+            });
+          }
+        }
+      });
+      if (fresh.length) await db.collection('slots').insertMany(fresh);
+    }
+    return;
+  }
+  const seed = buildSeed();
+  // Remap logical seed ids to real Mongo ObjectIds, rewriting cross-references.
+  const idMap = new Map();
+  for (const name of COLLECTIONS) for (const doc of seed[name]) idMap.set(doc.id, new ObjectId());
+  const remapValue = (v) => {
+    if (typeof v === 'string' && idMap.has(v)) return idMap.get(v).toString();
+    if (Array.isArray(v)) return v.map(remapValue);
+    return v;
+  };
+  for (const name of COLLECTIONS) {
+    const docs = seed[name].map((doc) => {
+      const { id, ...rest } = doc;
+      const out = { _id: idMap.get(id) };
+      for (const [k, v] of Object.entries(rest)) out[k] = remapValue(v);
+      return out;
+    });
+    if (docs.length) await db.collection(name).insertMany(docs);
+  }
+  console.log('CareSync: seeded MongoDB with demo data.');
+}
+
+async function initData() {
+  const uri = process.env.MONGODB_URI || '';
+  if (!uri) {
+    const seed = buildSeed();
+    for (const name of COLLECTIONS) memory[name] = seed[name];
+    mode = 'demo';
+    console.log('CareSync: demo mode (in-memory seeded data). Set MONGODB_URI for MongoDB.');
+    return;
+  }
+  const client = new MongoClient(uri);
+  await client.connect();
+  let dbName = '';
+  try { dbName = new URL(uri).pathname.replace(/^\//, ''); } catch { dbName = ''; }
+  db = client.db(dbName || 'caresync_db');
+  mode = 'mongodb';
+  await seedMongoIfEmpty();
+  await Promise.all([
+    db.collection('users').createIndex({ email: 1 }, { unique: true }).catch(() => {}),
+    db.collection('doctors').createIndex({ status: 1, department: 1 }).catch(() => {}),
+    db.collection('slots').createIndex({ doctorId: 1, date: 1 }).catch(() => {}),
+    db.collection('appointments').createIndex({ doctorId: 1, date: 1 }).catch(() => {}),
+  ]);
+  console.log(`CareSync: connected to MongoDB (db: ${db.databaseName}).`);
+}
