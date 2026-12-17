@@ -283,3 +283,76 @@ function buildSeed() {
 
   return { users, doctors, departments, clinics, testimonials, slots, reviews, appointments, payments, wishlist, tickets };
 }
+
+// ---------------------------------------------------------------- data layer
+// Small abstraction: identical route logic over in-memory arrays (demo) or
+// MongoDB collections. Doctors search + analytics use native Mongo features
+// (skip/limit, aggregation pipelines) when running on MongoDB.
+const COLLECTIONS = ['users', 'doctors', 'departments', 'clinics', 'testimonials', 'slots', 'reviews', 'appointments', 'payments', 'wishlist', 'tickets'];
+let mode = 'demo';
+let db = null;
+const memory = Object.fromEntries(COLLECTIONS.map((c) => [c, []]));
+
+const toApi = (doc) => {
+  if (!doc) return null;
+  const { _id, ...rest } = doc;
+  return { id: _id ? _id.toString() : rest.id, ...rest };
+};
+const mongoId = (id) => (ObjectId.isValid(id) ? new ObjectId(id) : id);
+const matches = (doc, query) => Object.entries(query).every(([k, v]) => doc[k] === v);
+
+const store = {
+  async all(name) {
+    if (mode === 'mongodb') return (await db.collection(name).find({}).toArray()).map(toApi);
+    return memory[name].map((d) => structuredClone(d));
+  },
+  async find(name, query = {}) {
+    if (mode === 'mongodb') return (await db.collection(name).find(query).toArray()).map(toApi);
+    return memory[name].filter((d) => matches(d, query)).map((d) => structuredClone(d));
+  },
+  async findOne(name, query = {}) {
+    if (mode === 'mongodb') return toApi(await db.collection(name).findOne(query));
+    const found = memory[name].find((d) => matches(d, query));
+    return found ? structuredClone(found) : null;
+  },
+  async byId(name, id) {
+    if (!id) return null;
+    if (mode === 'mongodb') return toApi(await db.collection(name).findOne({ _id: mongoId(id) }));
+    const found = memory[name].find((d) => d.id === id);
+    return found ? structuredClone(found) : null;
+  },
+  async insert(name, doc) {
+    const { id, ...rest } = doc;
+    if (mode === 'mongodb') {
+      const result = await db.collection(name).insertOne({ ...rest });
+      return { id: result.insertedId.toString(), ...rest };
+    }
+    const stored = { id: id || crypto.randomUUID(), ...rest };
+    memory[name].push(structuredClone(stored));
+    return structuredClone(stored);
+  },
+  async update(name, id, patch) {
+    if (mode === 'mongodb') {
+      await db.collection(name).updateOne({ _id: mongoId(id) }, { $set: patch });
+      return store.byId(name, id);
+    }
+    const found = memory[name].find((d) => d.id === id);
+    if (!found) return null;
+    Object.assign(found, patch);
+    return structuredClone(found);
+  },
+  async remove(name, id) {
+    if (mode === 'mongodb') {
+      const result = await db.collection(name).deleteOne({ _id: mongoId(id) });
+      return result.deletedCount > 0;
+    }
+    const idx = memory[name].findIndex((d) => d.id === id);
+    if (idx === -1) return false;
+    memory[name].splice(idx, 1);
+    return true;
+  },
+  async count(name, query = {}) {
+    if (mode === 'mongodb') return db.collection(name).countDocuments(query);
+    return memory[name].filter((d) => matches(d, query)).length;
+  },
+};
