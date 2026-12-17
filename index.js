@@ -427,3 +427,49 @@ async function initData() {
   ]);
   console.log(`CareSync: connected to MongoDB (db: ${db.databaseName}).`);
 }
+
+// ---------------------------------------------------------------- app / auth
+const app = express();
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true }));
+app.use(cors({
+  origin: (origin, callback) => {
+    if (!origin) return callback(null, true);
+    const allowed = origin === CLIENT_URL || /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+    return callback(null, allowed);
+  },
+  credentials: true,
+}));
+
+const publicUser = (user) => (user ? {
+  id: user.id, name: user.name, email: user.email, role: user.role,
+  image: user.image || '', bio: user.bio || '', phone: user.phone || '', doctorId: user.doctorId || null,
+} : null);
+const publicPayment = (payment) => {
+  if (!payment) return null;
+  const { doctorId, ...rest } = payment;
+  return rest;
+};
+const signToken = (user) => jwt.sign({ id: user.id, role: user.role }, JWT_SECRET, { expiresIn: '7d' });
+
+const auth = wrap(async (req, res, next) => {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+  if (!token) return res.status(401).json({ message: 'Authentication required. Please log in.' });
+  let payload;
+  try { payload = jwt.verify(token, JWT_SECRET); } catch {
+    return res.status(401).json({ message: 'Invalid or expired token. Please log in again.' });
+  }
+  const user = await store.byId('users', payload.id);
+  if (!user) return res.status(401).json({ message: 'Account no longer exists. Please log in again.' });
+  req.user = user;
+  return next();
+});
+const requireRole = (...roles) => (req, res, next) => {
+  if (!roles.includes(req.user.role)) {
+    return res.status(403).json({ message: `Access denied. This action requires the ${roles.join(' or ')} role.` });
+  }
+  return next();
+};
+const validPassword = (pw) => typeof pw === 'string' && pw.length >= 6 && /[A-Z]/.test(pw) && /[a-z]/.test(pw) && /[^A-Za-z0-9]/.test(pw);
+const PASSWORD_MESSAGE = 'Password must be at least 6 characters with at least 1 uppercase letter, 1 lowercase letter and 1 special character (e.g. @, #, !).';
