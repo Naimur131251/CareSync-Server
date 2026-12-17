@@ -473,3 +473,65 @@ const requireRole = (...roles) => (req, res, next) => {
 };
 const validPassword = (pw) => typeof pw === 'string' && pw.length >= 6 && /[A-Z]/.test(pw) && /[a-z]/.test(pw) && /[^A-Za-z0-9]/.test(pw);
 const PASSWORD_MESSAGE = 'Password must be at least 6 characters with at least 1 uppercase letter, 1 lowercase letter and 1 special character (e.g. @, #, !).';
+
+// ---------------------------------------------------------------- health / auth routes
+app.get('/api/health', (req, res) => res.json({ ok: true, service: 'CareSync API', mode }));
+
+app.post('/api/auth/register', wrap(async (req, res) => {
+  const { name, email, password, role = 'patient', image } = req.body || {};
+  if (!name || !email || !password) return res.status(400).json({ message: 'Name, email and password are required.' });
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return res.status(400).json({ message: 'Please provide a valid email address.' });
+  if (!['patient', 'operator'].includes(role)) return res.status(400).json({ message: 'Role must be patient or operator.' });
+  if (!validPassword(password)) return res.status(400).json({ message: PASSWORD_MESSAGE });
+  const normalizedEmail = String(email).toLowerCase().trim();
+  const existing = await store.findOne('users', { email: normalizedEmail });
+  if (existing) return res.status(409).json({ message: 'An account with this email already exists. Please log in.' });
+
+  let user = await store.insert('users', {
+    name: String(name).trim(), email: normalizedEmail,
+    password: bcrypt.hashSync(password, 10), role,
+    image: image || `https://i.pravatar.cc/300?img=${role === 'operator' ? 12 : 11}`,
+    bio: '', phone: req.body.phone || '', doctorId: null,
+  });
+
+  if (role === 'operator') {
+    const department = req.body.department || 'General Medicine';
+    const doctor = await store.insert('doctors', {
+      name: user.name, image: user.image, department,
+      specialty: req.body.specialty || `${department} Specialist`,
+      qualifications: req.body.qualifications || 'MBBS',
+      bmdc: req.body.bmdc || 'Pending verification',
+      fee: Number(req.body.fee) || 800, rating: 4.5, reviewsCount: 0,
+      clinic: req.body.clinic || 'CareSync Partner Clinic',
+      city: req.body.city || 'Dhaka',
+      location: req.body.location || `${req.body.city || 'Dhaka'}, Bangladesh`,
+      experience: req.body.experience || '5 years',
+      about: req.body.about || `${user.name} is a ${department.toLowerCase()} specialist on CareSync. Profile pending admin verification.`,
+      verified: false, status: 'pending', userId: user.id,
+    });
+    user = await store.update('users', user.id, { doctorId: doctor.id });
+  }
+
+  return res.status(201).json({
+    token: signToken(user), user: publicUser(user),
+    message: role === 'operator'
+      ? 'Operator account created. Your doctor profile is pending admin approval.'
+      : 'Account created successfully. Welcome to CareSync!',
+  });
+}));
+
+app.post('/api/auth/login', wrap(async (req, res) => {
+  const { email, password } = req.body || {};
+  if (!email || !password) return res.status(400).json({ message: 'Email and password are required.' });
+  const user = await store.findOne('users', { email: String(email).toLowerCase().trim() });
+  if (!user || !bcrypt.compareSync(password, user.password || '')) {
+    return res.status(401).json({ message: 'Invalid email or password.' });
+  }
+  if (user.role === 'operator' && user.doctorId) {
+    const doctor = await store.byId('doctors', user.doctorId);
+    if (doctor && doctor.status === 'suspended') {
+      return res.status(403).json({ message: 'Your doctor account has been suspended. Please contact CareSync support.' });
+    }
+  }
+  return res.json({ token: signToken(user), user: publicUser(user) });
+}));
