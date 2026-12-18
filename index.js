@@ -777,3 +777,35 @@ app.post('/api/slots', auth, requireRole('operator'), wrap(async (req, res) => {
   return res.status(201).json({ slot, message: 'Slot created successfully.' });
 }));
 
+async function loadOwnSlot(req, res) {
+  const slot = await store.byId('slots', req.params.id);
+  if (!slot) { res.status(404).json({ message: 'Slot not found.' }); return null; }
+  if (req.user.role !== 'admin' && slot.doctorId !== req.user.doctorId) {
+    res.status(403).json({ message: 'You can only manage your own slots.' }); return null;
+  }
+  if (slot.status === 'booked') {
+    res.status(409).json({ message: 'This slot is already booked and cannot be changed.' }); return null;
+  }
+  return slot;
+}
+
+app.put('/api/slots/:id', auth, requireRole('operator', 'admin'), wrap(async (req, res) => {
+  const slot = await loadOwnSlot(req, res);
+  if (!slot) return undefined;
+  const merged = {
+    date: req.body.date ?? slot.date, startTime: req.body.startTime ?? slot.startTime,
+    endTime: req.body.endTime ?? slot.endTime, fee: req.body.fee ?? slot.fee,
+    mode: req.body.mode ?? slot.mode,
+  };
+  const { error, value } = await validateSlotInput(merged, slot.doctorId, slot.id);
+  if (error) return res.status(409).json({ message: error });
+  const updated = await store.update('slots', slot.id, value);
+  return res.json({ slot: updated, message: 'Slot updated successfully.' });
+}));
+
+app.delete('/api/slots/:id', auth, requireRole('operator', 'admin'), wrap(async (req, res) => {
+  const slot = await loadOwnSlot(req, res);
+  if (!slot) return undefined;
+  await store.remove('slots', slot.id);
+  return res.json({ message: 'Slot deleted successfully.' });
+}));
