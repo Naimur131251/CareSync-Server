@@ -1029,3 +1029,113 @@ app.get('/api/payments/my', auth, requireRole('patient'), wrap(async (req, res) 
     .map(publicPayment);
   return res.json({ payments });
 }));
+
+// ---------------------------------------------------------------- wishlist
+app.get('/api/wishlist', auth, requireRole('patient'), wrap(async (req, res) => {
+  const entries = await store.find('wishlist', { patientId: req.user.id });
+  const doctorIds = entries.map((e) => e.doctorId);
+  const doctors = [];
+  for (const id of doctorIds) {
+    const doctor = await store.byId('doctors', id);
+    if (doctor) doctors.push(doctor);
+  }
+  return res.json({ doctorIds, doctors });
+}));
+
+app.post('/api/wishlist/:doctorId', auth, requireRole('patient'), wrap(async (req, res) => {
+  const doctor = await store.byId('doctors', req.params.doctorId);
+  if (!doctor || doctor.status !== 'approved') return res.status(404).json({ message: 'Doctor not found.' });
+  const existing = (await store.find('wishlist', { patientId: req.user.id }))
+    .find((e) => e.doctorId === doctor.id);
+  let saved;
+  if (existing) { await store.remove('wishlist', existing.id); saved = false; } else {
+    await store.insert('wishlist', { patientId: req.user.id, doctorId: doctor.id, createdAt: new Date().toISOString() });
+    saved = true;
+  }
+  const doctorIds = (await store.find('wishlist', { patientId: req.user.id })).map((e) => e.doctorId);
+  return res.json({ saved, doctorIds, message: saved ? 'Doctor saved to your wishlist.' : 'Doctor removed from your wishlist.' });
+}));
+
+// ---------------------------------------------------------------- analytics (Challenge 1)
+app.get('/api/analytics/operator', auth, requireRole('operator'), wrap(async (req, res) => {
+  const doctorId = req.user.doctorId;
+  if (!doctorId) {
+    return res.json({ totalAppointments: 0, revenue: 0, avgRating: 0, completedCount: 0, monthlyVolume: lastMonths(6), statusBreakdown: [] });
+  }
+  const months = lastMonths(6);
+  const startMonth = months[0].month;
+
+  if (mode === 'mongodb') {
+    // Real aggregation pipelines: $match / $group / $project.
+    const [statusAgg, revenueAgg, monthlyCountAgg, monthlyRevenueAgg, ratingAgg] = await Promise.all([
+      db.collection('appointments').aggregate([
+        { $match: { doctorId } },
+        { $group: { _id: '$status', count: { $sum: 1 } } },
+        { $project: { _id: 0, status: '$_id', count: 1 } },
+      ]).toArray(),
+      db.collection('payments').aggregate([
+        { $match: { doctorId, status: 'Paid' } },
+        { $group: { _id: null, revenue: { $sum: '$amount' } } },
+        { $project: { _id: 0, revenue: 1 } },
+      ]).toArray(),
+      db.collection('appointments').aggregate([
+        { $match: { doctorId, date: { $gte: `${startMonth}-01` } } },
+        { $group: { _id: { $substr: ['$date', 0, 7] }, count: { $sum: 1 } } },
+        { $project: { _id: 0, month: '$_id', count: 1 } },
+      ]).toArray(),
+      db.collection('payments').aggregate([
+        { $match: { doctorId, status: 'Paid', createdAt: { $gte: `${startMonth}-01` } } },
+        { $group: { _id: { $substr: ['$createdAt', 0, 7] }, revenue: { $sum: '$amount' } } },
+        { $project: { _id: 0, month: '$_id', revenue: 1 } },
+      ]).toArray(),
+      db.collection('reviews').aggregate([
+        { $match: { doctorId } },
+        { $group: { _id: null, avgRating: { $avg: '$rating' } } },
+        { $project: { _id: 0, avgRating: { $round: ['$avgRating', 1] } } },
+      ]).toArray(),
+    ]);
+    for (const row of monthlyCountAgg) {
+      const bucket = months.find((m) => m.month === row.month);
+      if (bucket) bucket.count = row.count;
+    }
+    for (const row of monthlyRevenueAgg) {
+      const bucket = months.find((m) => m.month === row.month);
+      if (bucket) bucket.revenue = row.revenue;
+    }
+    const doctor = await store.byId('doctors', doctorId);
+    return res.json({
+      totalAppointments: statusAgg.reduce((sum, r) => sum + r.count, 0),
+      revenue: revenueAgg[0]?.revenue || 0,
+      avgRating: ratingAgg[0]?.avgRating || doctor?.rating || 0,
+      completedCount: statusAgg.find((r) => r.status === 'Completed')?.count || 0,
+      monthlyVolume: months,
+      statusBreakdown: statusAgg,
+    });
+  }
+
+  // Demo mode: equivalent computation over in-memory data.
+  const appointments = await store.find('appointments', { doctorId });
+  const payments = (await store.find('payments', { doctorId })).filter((p) => p.status === 'Paid');
+  const reviews = await store.find('reviews', { doctorId });
+  const doctor = await store.byId('doctors', doctorId);
+  const statusMap = new Map();
+  for (const a of appointments) statusMap.set(a.status, (statusMap.get(a.status) || 0) + 1);
+  for (const a of appointments) {
+    const bucket = months.find((m) => m.month === String(a.date).slice(0, 7));
+    if (bucket) bucket.count += 1;
+  }
+  for (const p of payments) {
+    const bucket = months.find((m) => m.month === String(p.createdAt).slice(0, 7));
+    if (bucket) bucket.revenue += p.amount;
+  }
+  return res.json({
+    totalAppointments: appointments.length,
+    revenue: payments.reduce((sum, p) => sum + p.amount, 0),
+    avgRating: reviews.length
+      ? Math.round((reviews.reduce((s, r) => s + r.rating, 0) / reviews.length) * 10) / 10
+      : (doctor?.rating || 0),
+    completedCount: appointments.filter((a) => a.status === 'Completed').length,
+    monthlyVolume: months,
+    statusBreakdown: [...statusMap.entries()].map(([status, count]) => ({ status, count })),
+  });
+}));
