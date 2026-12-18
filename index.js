@@ -535,3 +535,47 @@ app.post('/api/auth/login', wrap(async (req, res) => {
   }
   return res.json({ token: signToken(user), user: publicUser(user) });
 }));
+
+app.get('/api/auth/me', auth, wrap(async (req, res) => {
+  let doctor = null;
+  if (req.user.role === 'operator' && req.user.doctorId) {
+    doctor = await store.byId('doctors', req.user.doctorId);
+  }
+  return res.json({
+    user: { ...publicUser(req.user), verificationStatus: doctor ? doctor.status : null, verified: doctor ? !!doctor.verified : null },
+    doctor,
+  });
+}));
+
+// Operator updates own credentials/documents (license, department, fee, clinic…).
+app.put('/api/operator/credentials', auth, requireRole('operator'), wrap(async (req, res) => {
+  if (!req.user.doctorId) return res.status(404).json({ message: 'Doctor profile not found for this account.' });
+  const doctor = await store.byId('doctors', req.user.doctorId);
+  if (!doctor) return res.status(404).json({ message: 'Doctor profile not found.' });
+  const patch = {};
+  for (const field of ['bmdc', 'department', 'clinic', 'city', 'qualifications', 'specialty', 'experience', 'certificateUrl', 'about']) {
+    if (req.body[field] !== undefined) patch[field] = String(req.body[field]).trim();
+  }
+  if (patch.department !== undefined && !patch.department) {
+    return res.status(400).json({ message: 'Department cannot be empty.' });
+  }
+  if (req.body.fee !== undefined) {
+    const fee = Number(req.body.fee);
+    if (!Number.isFinite(fee) || fee < 0) return res.status(400).json({ message: 'Consultation fee must be a valid amount.' });
+    patch.fee = fee;
+  }
+  if (patch.city) patch.location = `${patch.city}, Bangladesh`;
+  // A rejected profile goes back to pending so an admin can re-verify the new documents.
+  if (doctor.status === 'rejected') { patch.status = 'pending'; patch.verified = false; }
+  const updated = await store.update('doctors', doctor.id, patch);
+  return res.json({ doctor: updated, message: 'Credentials updated successfully.' });
+}));
+
+app.put('/api/auth/profile', auth, wrap(async (req, res) => {
+  const patch = {};
+  for (const field of ['name', 'bio', 'phone', 'image']) {
+    if (req.body[field] !== undefined) patch[field] = req.body[field];
+  }
+  const user = await store.update('users', req.user.id, patch);
+  return res.json({ user: publicUser(user) });
+}));
