@@ -10,8 +10,8 @@ This repository is the **backend API**: a single-file Express server
 (`index.js`, ESM) with MongoDB (native driver). It also runs fully in **demo
 mode** with zero configuration on in-memory seeded data.
 
-- **Live API:** `REPLACE_WITH_LIVE_SERVER_URL` (e.g. https://caresync-server.onrender.com)
-- **Live client:** `REPLACE_WITH_LIVE_CLIENT_URL` (e.g. https://caresync.vercel.app)
+- **Live API:** https://caresync-server-mlr2.onrender.com
+- **Live client:** https://caresync-client-eosin.vercel.app
 - **Health check:** `GET /api/health` → `{ ok: true, service: "CareSync API", mode: "demo" | "mongodb" }`
 
 ## Test credentials (seeded)
