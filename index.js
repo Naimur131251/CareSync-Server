@@ -1139,3 +1139,139 @@ app.get('/api/analytics/operator', auth, requireRole('operator'), wrap(async (re
     statusBreakdown: [...statusMap.entries()].map(([status, count]) => ({ status, count })),
   });
 }));
+
+// ---------------------------------------------------------------- admin
+app.get('/api/admin/overview', auth, requireRole('admin'), wrap(async (req, res) => {
+  const months = lastMonths(6);
+  const startMonth = months[0].month;
+  let totalRevenue; let topSpecialties;
+  if (mode === 'mongodb') {
+    const [revenueAgg, specialtyAgg, monthlyCountAgg, monthlyRevenueAgg] = await Promise.all([
+      db.collection('payments').aggregate([
+        { $match: { status: 'Paid' } },
+        { $group: { _id: null, revenue: { $sum: '$amount' } } },
+        { $project: { _id: 0, revenue: 1 } },
+      ]).toArray(),
+      db.collection('appointments').aggregate([
+        { $group: { _id: '$department', count: { $sum: 1 } } },
+        { $sort: { count: -1 } },
+        { $limit: 5 },
+        { $project: { _id: 0, department: '$_id', count: 1 } },
+      ]).toArray(),
+      db.collection('appointments').aggregate([
+        { $match: { date: { $gte: `${startMonth}-01` } } },
+        { $group: { _id: { $substr: ['$date', 0, 7] }, count: { $sum: 1 } } },
+        { $project: { _id: 0, month: '$_id', count: 1 } },
+      ]).toArray(),
+      db.collection('payments').aggregate([
+        { $match: { status: 'Paid', createdAt: { $gte: `${startMonth}-01` } } },
+        { $group: { _id: { $substr: ['$createdAt', 0, 7] }, revenue: { $sum: '$amount' } } },
+        { $project: { _id: 0, month: '$_id', revenue: 1 } },
+      ]).toArray(),
+    ]);
+    totalRevenue = revenueAgg[0]?.revenue || 0;
+    topSpecialties = specialtyAgg;
+    for (const row of monthlyCountAgg) { const b = months.find((m) => m.month === row.month); if (b) b.count = row.count; }
+    for (const row of monthlyRevenueAgg) { const b = months.find((m) => m.month === row.month); if (b) b.revenue = row.revenue; }
+  } else {
+    const [appointments, payments] = await Promise.all([store.all('appointments'), store.all('payments')]);
+    const paid = payments.filter((p) => p.status === 'Paid');
+    totalRevenue = paid.reduce((s, p) => s + p.amount, 0);
+    const deptMap = new Map();
+    for (const a of appointments) deptMap.set(a.department, (deptMap.get(a.department) || 0) + 1);
+    topSpecialties = [...deptMap.entries()].map(([department, count]) => ({ department, count }))
+      .sort((a, b) => b.count - a.count).slice(0, 5);
+    for (const a of appointments) { const b = months.find((m) => m.month === String(a.date).slice(0, 7)); if (b) b.count += 1; }
+    for (const p of paid) { const b = months.find((m) => m.month === String(p.createdAt).slice(0, 7)); if (b) b.revenue += p.amount; }
+  }
+  const [totalUsers, totalDoctors, pendingDoctors, totalAppointments, appointments] = await Promise.all([
+    store.count('users'), store.count('doctors'), store.count('doctors', { status: 'pending' }),
+    store.count('appointments'), store.all('appointments'),
+  ]);
+  return res.json({
+    totalRevenue, totalUsers, totalDoctors, pendingDoctors,
+    activeAppointments: appointments.filter((a) => ['Pending', 'Confirmed', 'In-Progress'].includes(a.status)).length,
+    totalAppointments, topSpecialties, monthly: months,
+  });
+}));
+
+app.get('/api/admin/doctors', auth, requireRole('admin'), wrap(async (req, res) => {
+  const status = req.query.status || 'all';
+  let doctors = await store.all('doctors');
+  if (status !== 'all') doctors = doctors.filter((d) => d.status === status);
+  return res.json({ doctors });
+}));
+
+app.put('/api/admin/doctors/:id/verify', auth, requireRole('admin'), wrap(async (req, res) => {
+  const doctor = await store.byId('doctors', req.params.id);
+  if (!doctor) return res.status(404).json({ message: 'Doctor not found.' });
+  const { action } = req.body || {};
+  const patches = {
+    approve: { status: 'approved', verified: true },
+    reject: { status: 'rejected', verified: false },
+    suspend: { status: 'suspended' },
+    reactivate: { status: 'approved', verified: true },
+    toggleVerified: { verified: !doctor.verified },
+  };
+  if (!patches[action]) return res.status(400).json({ message: 'Action must be approve, reject, suspend, reactivate or toggleVerified.' });
+  const updated = await store.update('doctors', doctor.id, patches[action]);
+  return res.json({ doctor: updated, message: `Doctor ${action} successful.` });
+}));
+
+app.get('/api/admin/users', auth, requireRole('admin'), wrap(async (req, res) => {
+  const users = (await store.all('users')).map(publicUser);
+  return res.json({ users });
+}));
+
+app.put('/api/admin/users/:id/role', auth, requireRole('admin'), wrap(async (req, res) => {
+  const { role } = req.body || {};
+  if (!['admin', 'operator', 'patient'].includes(role)) return res.status(400).json({ message: 'Role must be admin, operator or patient.' });
+  const user = await store.byId('users', req.params.id);
+  if (!user) return res.status(404).json({ message: 'User not found.' });
+  const updated = await store.update('users', user.id, { role });
+  return res.json({ user: publicUser(updated), message: 'User role updated.' });
+}));
+
+app.get('/api/admin/transactions', auth, requireRole('admin'), wrap(async (req, res) => {
+  const payments = (await store.all('payments'))
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).map(publicPayment);
+  return res.json({ payments });
+}));
+
+app.get('/api/admin/appointments', auth, requireRole('admin'), wrap(async (req, res) => {
+  const appointments = (await store.all('appointments'))
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  return res.json({ appointments });
+}));
+
+app.post('/api/admin/departments', auth, requireRole('admin'), wrap(async (req, res) => {
+  const { name, description = '', icon = 'Stethoscope' } = req.body || {};
+  if (!name) return res.status(400).json({ message: 'Department name is required.' });
+  const existing = (await store.all('departments')).find((d) => d.name.toLowerCase() === String(name).toLowerCase());
+  if (existing) return res.status(409).json({ message: 'A department with this name already exists.' });
+  const department = await store.insert('departments', { name: String(name).trim(), description, icon });
+  return res.status(201).json({ department: { ...department, doctorCount: 0 }, message: 'Department created.' });
+}));
+
+app.delete('/api/admin/departments/:id', auth, requireRole('admin'), wrap(async (req, res) => {
+  const removed = await store.remove('departments', req.params.id);
+  if (!removed) return res.status(404).json({ message: 'Department not found.' });
+  return res.json({ message: 'Department deleted.' });
+}));
+
+app.get('/api/admin/tickets', auth, requireRole('admin'), wrap(async (req, res) => {
+  const tickets = (await store.all('tickets'))
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  return res.json({ tickets });
+}));
+
+app.post('/api/contact', wrap(async (req, res) => {
+  const { name, email, subject, message } = req.body || {};
+  if (!name || !email || !subject || !message) {
+    return res.status(400).json({ message: 'Name, email, subject and message are all required.' });
+  }
+  const ticket = await store.insert('tickets', {
+    name, email, subject, message, status: 'Open', createdAt: new Date().toISOString(),
+  });
+  return res.status(201).json({ ticket, message: 'Thank you! Your message has been received. We will reply soon.' });
+}));
