@@ -93,6 +93,18 @@ const DEPARTMENTS = [
   ['Gynecology', 'Heart', "Women's health, pregnancy care, fertility and reproductive health services."],
 ];
 
+
+// Online Pexels hospital/clinic photos per seeded clinic (no local files).
+const pexels = (id) => `https://images.pexels.com/photos/${id}/pexels-photo-${id}.jpeg?auto=compress&cs=tinysrgb&w=800`;
+const CLINIC_IMAGE_BY_NAME = {
+  'ShebaSlot Central Hospital': pexels(1770818), // hospital building aerial
+  'Uttara Specialist Clinic': pexels(7108325), // clinic reception
+  'Chattogram Health Point': pexels(6473188), // modern clinic building
+  'Rajshahi Care Clinic': pexels(8459996), // waiting room
+  'Khulna City Hospital': pexels(1692693), // hospital at night
+  'Sylhet MediCare Centre': pexels(5203594), // hospital corridor
+};
+
 const CLINICS = [
   ['ShebaSlot Central Hospital', 'Dhaka', 'House 12, Road 5, Dhanmondi, Dhaka 1205', '+880 1700-100200', ['Cardiology', 'Neurology', 'General Medicine', 'Gynecology'], 4.9],
   ['Uttara Specialist Clinic', 'Dhaka', 'Sector 11, Uttara, Dhaka 1230', '+880 1700-100201', ['Pediatrics', 'Dermatology', 'Dentistry', 'Ophthalmology'], 4.8],
@@ -195,7 +207,7 @@ function buildSeed() {
   }));
   const clinics = CLINICS.map(([name, city, address, phone, depts, rating], i) => ({
     id: `clinic-${i + 1}`, name, city, address, phone, departments: depts, rating,
-    image: `https://picsum.photos/seed/shebaslot-clinic-${i + 1}/800/500`,
+    image: CLINIC_IMAGE_BY_NAME[name] || '', // online Pexels hospital photo
   }));
   const doctors = DOCTOR_ROWS.map((row, i) => {
     const [name, department, specialty, fee, rating, reviewsCount, clinicIdx, experience, img, qualifications, status, verified] = row;
@@ -554,10 +566,13 @@ async function migrateLegacyBrand() {
         const fixed = fixText(row[field]);
         if (fixed !== row[field]) patch[field] = fixed;
       }
-      if (isStockFace(row.image) || !row.image) {
-        // Seeded doctors get their online portrait; a real uploaded
+      const isRandomClinicPhoto = name === 'clinics' && typeof row.image === 'string' && /picsum\.photos/i.test(row.image);
+      if (isStockFace(row.image) || !row.image || isRandomClinicPhoto) {
+        // Seeded doctors/clinics get their online photo; a real uploaded
         // photo (ImgBB/Google URL) is never overwritten.
-        const generated = name === 'doctors' ? DOCTOR_IMAGE_BY_NAME[row.name] : (row.doctorId === 'doc-1' ? DOCTOR_IMAGE_BY_NAME['Dr. Ariful Islam'] : '');
+        const generated = name === 'doctors' ? DOCTOR_IMAGE_BY_NAME[row.name]
+          : name === 'clinics' ? CLINIC_IMAGE_BY_NAME[row.name]
+          : (row.doctorId === 'doc-1' ? DOCTOR_IMAGE_BY_NAME['Dr. Ariful Islam'] : '');
         if (generated) patch.image = generated;
         else if (isStockFace(row.image)) patch.image = '';
       }
