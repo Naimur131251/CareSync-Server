@@ -1,6 +1,6 @@
-# CareSync — Server
+# ShebaSlot — Server
 
-CareSync is a doctor appointment booking platform for Bangladesh: patients search
+ShebaSlot is a doctor appointment booking platform for Bangladesh: patients search
 verified doctors by department, location and fee, book time slots, pay online,
 and get AI symptom triage that recommends the right department. Doctors
 (operators) manage their own slots, patient queue, prescriptions and analytics,
@@ -12,20 +12,27 @@ mode** with zero configuration on in-memory seeded data.
 
 - **Live API:** https://caresync-server-mlr2.onrender.com
 - **Live client:** https://caresync-client-eosin.vercel.app
-- **Health check:** `GET /api/health` → `{ ok: true, service: "CareSync API", mode: "demo" | "mongodb" }`
+- **Health check:** `GET /api/health` → `{ ok: true, service: "ShebaSlot API", mode: "demo" | "mongodb" }`
 
 ## Test credentials (seeded)
 
 | Role     | Email                 | Password    |
 |----------|-----------------------|-------------|
-| Admin    | admin@caresync.com    | Admin@123    |
-| Operator | doctor@caresync.com   | Doctor@123   |
-| Patient  | patient@caresync.com  | Patient@123  |
+| Admin    | admin@shebaslot.com    | Admin@123    |
+| Operator | doctor@shebaslot.com   | Doctor@123   |
+| Patient  | patient@shebaslot.com  | Patient@123  |
 
 The operator account is linked to the first seeded approved doctor
 (Dr. Ariful Islam, Cardiology) and has sample appointments/payments so the
 analytics dashboard is non-empty. Three seeded doctors are `pending` for the
 admin verification demo.
+
+## Newer features
+
+- **Notifications & reminders:** `GET /api/notifications`, `PUT /api/notifications/:id/read`, `PUT /api/notifications/read-all` (401 without token, own notifications only). Booking/confirmed/status/prescription/cancel/review events notify patient and operator; confirmed appointments within 24 hours generate a deduped reminder on fetch.
+- **Reviews:** `POST /api/reviews` (patient only) — own **Completed** appointment only, rating 1–5, one review per appointment (409 on duplicate / not completed, 403 for other patients and operators). Doctor rating/count update; `GET /api/doctors/:id` returns `avgRating` + `reviewCount`.
+- **Prescription:** `GET /api/appointments/:id/prescription` for the owning patient, treating operator or admin (403 otherwise, 404 when none yet); the client renders it as a PDF.
+- **Rename note:** the product is now **ShebaSlot**; seeded demo emails are `@shebaslot.com` and existing live databases auto-migrate the seeded accounts from `@caresync.com` on boot. Database name fallback (`caresync_db`) and localStorage keys intentionally keep the old name so data/sessions survive.
 
 ## Local setup
 

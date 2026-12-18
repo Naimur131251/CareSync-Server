@@ -1,4 +1,4 @@
-// CareSync API — single-file Express server (ESM)
+// ShebaSlot API — single-file Express server (ESM)
 // Auth: BetterAuth (email/password + Google) with the JWT plugin issuing
 // bearer JWTs that the Express role middleware verifies (401/403).
 // Demo mode: no env needed, runs on in-memory seeded data (BetterAuth
@@ -94,7 +94,7 @@ const DEPARTMENTS = [
 ];
 
 const CLINICS = [
-  ['CareSync Central Hospital', 'Dhaka', 'House 12, Road 5, Dhanmondi, Dhaka 1205', '+880 1700-100200', ['Cardiology', 'Neurology', 'General Medicine', 'Gynecology'], 4.9],
+  ['ShebaSlot Central Hospital', 'Dhaka', 'House 12, Road 5, Dhanmondi, Dhaka 1205', '+880 1700-100200', ['Cardiology', 'Neurology', 'General Medicine', 'Gynecology'], 4.9],
   ['Uttara Specialist Clinic', 'Dhaka', 'Sector 11, Uttara, Dhaka 1230', '+880 1700-100201', ['Pediatrics', 'Dermatology', 'Dentistry', 'Ophthalmology'], 4.8],
   ['Chattogram Health Point', 'Chattogram', 'Khulshi, Chattogram 4225', '+880 1700-100202', ['Cardiology', 'Orthopedics', 'General Medicine'], 4.8],
   ['Rajshahi Care Clinic', 'Rajshahi', 'Shaheb Bazar, Rajshahi 6000', '+880 1700-100203', ['General Medicine', 'Pediatrics', 'Gastroenterology'], 4.7],
@@ -152,10 +152,42 @@ const SLOT_TIMES = [
 // Demo test accounts (also listed in the README + login page demo box).
 // Provisioned into BetterAuth at boot so they work in demo + Mongo modes.
 const SEED_LOGINS = [
-  { email: 'admin@caresync.com', password: 'Admin@123' },
-  { email: 'doctor@caresync.com', password: 'Doctor@123' },
-  { email: 'patient@caresync.com', password: 'Patient@123' },
+  { email: 'admin@shebaslot.com', legacyEmail: 'admin@caresync.com', password: 'Admin@123' },
+  { email: 'doctor@shebaslot.com', legacyEmail: 'doctor@caresync.com', password: 'Doctor@123' },
+  { email: 'patient@shebaslot.com', legacyEmail: 'patient@caresync.com', password: 'Patient@123' },
 ];
+
+function doctorSlug(name) {
+  return String(name || '').replace(/^dr\.?\s+/i, '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+}
+// Online portrait photos (Pexels, free license) — no local image files.
+// Verified 2026-12-18: every URL loads and matches the doctor's gender.
+const DOCTOR_PHOTO_ID_BY_NAME = {
+  'Dr. Ariful Islam': 19438558,
+  'Dr. Nusrat Jahan': 5998465,
+  'Dr. Tanvir Ahmed': 19438561,
+  'Dr. Sharmin Akter': 5215024,
+  'Dr. Mahmudul Hasan': 6129573,
+  'Dr. Farhana Rahman': 4173251,
+  'Dr. Imran Hossain': 19438562,
+  'Dr. Sabrina Chowdhury': 19963166,
+  'Dr. Rakibul Islam': 12660379,
+  'Dr. Kamrul Hasan': 13156759,
+  'Dr. Shafiqur Rahman': 8460090,
+  'Dr. Nasrin Sultana': 5722163,
+  'Dr. Zahidul Karim': 31842729,
+  'Dr. Rumana Parvin': 5722157,
+  'Dr. Anisur Rahman': 19438559,
+  'Dr. Habibur Rahman': 8460159,
+  'Dr. Taslima Khatun': 7904463,
+  'Dr. Rashedul Alam': 19438565,
+  'Dr. Priya Das': 7904457,
+  'Dr. Mehedi Hasan': 15962799,
+};
+const pexelsPhoto = (id) => `https://images.pexels.com/photos/${id}/pexels-photo-${id}.jpeg?auto=compress&cs=tinysrgb&w=800`;
+const DOCTOR_IMAGE_BY_NAME = Object.fromEntries(
+  Object.entries(DOCTOR_PHOTO_ID_BY_NAME).map(([name, id]) => [name, pexelsPhoto(id)])
+);
 
 function buildSeed() {
   const departments = DEPARTMENTS.map(([name, icon, description], i) => ({
@@ -163,13 +195,13 @@ function buildSeed() {
   }));
   const clinics = CLINICS.map(([name, city, address, phone, depts, rating], i) => ({
     id: `clinic-${i + 1}`, name, city, address, phone, departments: depts, rating,
-    image: `https://picsum.photos/seed/caresync-clinic-${i + 1}/800/500`,
+    image: `https://picsum.photos/seed/shebaslot-clinic-${i + 1}/800/500`,
   }));
   const doctors = DOCTOR_ROWS.map((row, i) => {
     const [name, department, specialty, fee, rating, reviewsCount, clinicIdx, experience, img, qualifications, status, verified] = row;
     const clinic = clinics[clinicIdx];
     return {
-      id: `doc-${i + 1}`, name, image: `https://i.pravatar.cc/300?img=${img}`,
+      id: `doc-${i + 1}`, name, image: DOCTOR_IMAGE_BY_NAME[name] || '', // online Pexels portrait
       department, specialty, qualifications, bmdc: `BMDC-A-${48213 + i * 137}`,
       fee, rating, reviewsCount, clinic: clinic.name, city: clinic.city,
       location: clinic.address, experience,
@@ -182,20 +214,20 @@ function buildSeed() {
   }));
   const users = [
     {
-      id: 'user-admin', name: 'CareSync Admin', email: 'admin@caresync.com',
+      id: 'user-admin', name: 'ShebaSlot Admin', email: 'admin@shebaslot.com',
       authUserId: null, role: 'admin',
-      image: 'https://i.pravatar.cc/300?img=8', bio: 'CareSync platform administrator.',
+      image: '', bio: 'ShebaSlot platform administrator.',
       phone: '+880 1700-000001', doctorId: null,
     },
     {
-      id: 'user-operator', name: doctors[0].name, email: 'doctor@caresync.com',
+      id: 'user-operator', name: doctors[0].name, email: 'doctor@shebaslot.com',
       authUserId: null, role: 'operator',
       image: doctors[0].image, bio: doctors[0].about, phone: '+880 1700-000002', doctorId: 'doc-1',
     },
     {
-      id: 'user-patient', name: 'Rahim Uddin', email: 'patient@caresync.com',
+      id: 'user-patient', name: 'Rahim Uddin', email: 'patient@shebaslot.com',
       authUserId: null, role: 'patient',
-      image: 'https://i.pravatar.cc/300?img=11', bio: 'CareSync patient from Dhaka.',
+      image: '', bio: 'ShebaSlot patient from Dhaka.',
       phone: '+880 1700-000003', doctorId: null,
     },
   ];
@@ -271,7 +303,7 @@ function buildSeed() {
   });
   // Test patient: 1 Completed (with prescription) with the operator doctor.
   addAppointment({
-    patientId: 'user-patient', patientName: 'Rahim Uddin', patientEmail: 'patient@caresync.com', doctor: opDoctor,
+    patientId: 'user-patient', patientName: 'Rahim Uddin', patientEmail: 'patient@shebaslot.com', doctor: opDoctor,
     date: todayStr(-9), startTime: '11:30', endTime: '12:00', mode: 'In-Person',
     status: 'Completed', paymentStatus: 'Paid', symptoms: 'Occasional palpitations and breathlessness on exertion.',
     prescription: 'Tab. Bisoprolol 2.5mg — 1+0+0 in the morning. ECG and echocardiogram advised.',
@@ -281,7 +313,7 @@ function buildSeed() {
   const slotFor = (doctorId, day, k) => slots.find((s) => s.doctorId === doctorId && s.date === todayStr(day) && s.id.endsWith(`-${k}`) && s.status === 'available');
   const patientSlot = slotFor('doc-1', 2, 0);
   addAppointment({
-    patientId: 'user-patient', patientName: 'Rahim Uddin', patientEmail: 'patient@caresync.com', doctor: opDoctor,
+    patientId: 'user-patient', patientName: 'Rahim Uddin', patientEmail: 'patient@shebaslot.com', doctor: opDoctor,
     slot: patientSlot, date: patientSlot.date, startTime: patientSlot.startTime, endTime: patientSlot.endTime,
     mode: patientSlot.mode, status: 'Confirmed', paymentStatus: 'Paid',
     symptoms: 'Follow-up visit for palpitations, bringing ECG report.',
@@ -313,14 +345,15 @@ function buildSeed() {
     },
   ];
 
-  return { users, doctors, departments, clinics, testimonials, slots, reviews, appointments, payments, wishlist, tickets };
+  const notifications = [];
+  return { users, doctors, departments, clinics, testimonials, slots, reviews, appointments, payments, wishlist, tickets, notifications };
 }
 
 // ---------------------------------------------------------------- data layer
 // Small abstraction: identical route logic over in-memory arrays (demo) or
 // MongoDB collections. Doctors search + analytics use native Mongo features
 // (skip/limit, aggregation pipelines) when running on MongoDB.
-const COLLECTIONS = ['users', 'doctors', 'departments', 'clinics', 'testimonials', 'slots', 'reviews', 'appointments', 'payments', 'wishlist', 'tickets'];
+const COLLECTIONS = ['users', 'doctors', 'departments', 'clinics', 'testimonials', 'slots', 'reviews', 'appointments', 'payments', 'wishlist', 'tickets', 'notifications'];
 let mode = 'demo';
 let db = null;
 let mongoClient = null;
@@ -392,6 +425,72 @@ const store = {
   },
 };
 
+
+// ---------------------------------------------------------------- notifications
+async function notify(userId, { type = 'info', title, message, appointmentId = null, dedupeKey = '' }) {
+  if (!userId) return null;
+  if (dedupeKey) {
+    const existing = await store.findOne('notifications', { userId, dedupeKey });
+    if (existing) return existing;
+  }
+  return store.insert('notifications', {
+    userId, type, title, message, appointmentId, dedupeKey,
+    read: false, createdAt: new Date().toISOString(),
+  });
+}
+async function operatorUserFor(doctorId) {
+  if (!doctorId) return null;
+  return store.findOne('users', { doctorId, role: 'operator' });
+}
+const apptWhen = (a) => `${a.date} at ${a.startTime}`;
+async function notifyBookingCreated(appointment) {
+  await notify(appointment.patientId, {
+    type: 'booking', title: 'Appointment reserved',
+    message: `Your appointment with ${appointment.doctorName} on ${apptWhen(appointment)} is reserved. Complete payment to confirm it.`,
+    appointmentId: appointment.id, dedupeKey: `booking-created-${appointment.id}`,
+  });
+  const op = await operatorUserFor(appointment.doctorId);
+  if (op) await notify(op.id, {
+    type: 'booking', title: 'New appointment booking',
+    message: `${appointment.patientName} booked ${apptWhen(appointment)} (${appointment.mode}).`,
+    appointmentId: appointment.id, dedupeKey: `booking-created-op-${appointment.id}`,
+  });
+}
+async function notifyAppointmentConfirmed(appointment) {
+  if (!appointment) return;
+  await notify(appointment.patientId, {
+    type: 'confirmed', title: 'Appointment confirmed',
+    message: `Payment received. Your appointment with ${appointment.doctorName} on ${apptWhen(appointment)} is confirmed.`,
+    appointmentId: appointment.id, dedupeKey: `confirmed-${appointment.id}`,
+  });
+  const op = await operatorUserFor(appointment.doctorId);
+  if (op) await notify(op.id, {
+    type: 'confirmed', title: 'Appointment confirmed',
+    message: `${appointment.patientName}'s appointment on ${apptWhen(appointment)} is confirmed and paid.`,
+    appointmentId: appointment.id, dedupeKey: `confirmed-op-${appointment.id}`,
+  });
+}
+async function generateReminders(user) {
+  let appointments = [];
+  if (user.role === 'patient') appointments = await store.find('appointments', { patientId: user.id, status: 'Confirmed' });
+  else if (user.role === 'operator' && user.doctorId) appointments = await store.find('appointments', { doctorId: user.doctorId, status: 'Confirmed' });
+  const now = Date.now();
+  for (const a of appointments) {
+    const when = new Date(`${a.date}T${a.startTime}:00`).getTime();
+    if (Number.isNaN(when)) continue;
+    const diff = when - now;
+    if (diff > 0 && diff <= 24 * 60 * 60 * 1000) {
+      await notify(user.id, {
+        type: 'reminder', title: 'Appointment reminder',
+        message: user.role === 'operator'
+          ? `Reminder: ${a.patientName} has an appointment on ${apptWhen(a)} at ${a.clinic}.`
+          : `Reminder: your appointment with ${a.doctorName} is on ${apptWhen(a)} at ${a.clinic}. Please arrive a little early.`,
+        appointmentId: a.id, dedupeKey: `reminder-${a.id}-${user.id}`,
+      });
+    }
+  }
+}
+
 async function seedMongoIfEmpty() {
   const userCount = await db.collection('users').countDocuments();
   if (userCount > 0) {
@@ -435,7 +534,36 @@ async function seedMongoIfEmpty() {
     });
     if (docs.length) await db.collection(name).insertMany(docs);
   }
-  console.log('CareSync: seeded MongoDB with demo data.');
+  console.log('ShebaSlot: seeded MongoDB with demo data.');
+}
+
+
+// ShebaSlot rename + doctor-card cleanup for databases seeded before the
+// rename: old brand in clinic names / doctor bios, and mismatched stock
+// face photos (replaced with online Pexels portraits — no local files).
+// Idempotent — safe on every boot, no DB reset needed.
+async function migrateLegacyBrand() {
+  const fixText = (v) => (typeof v === 'string' && v.includes('CareSync') ? v.split('CareSync').join('ShebaSlot') : v);
+  const isStockFace = (v) => typeof v === 'string' && (/pravatar\.cc/i.test(v) || v.startsWith('/doctors/'));
+  for (const name of ['clinics', 'doctors', 'slots', 'appointments', 'users']) {
+    let rows = [];
+    try { rows = await store.all(name); } catch { continue; }
+    for (const row of rows) {
+      const patch = {};
+      for (const field of ['name', 'clinic', 'about', 'bio']) {
+        const fixed = fixText(row[field]);
+        if (fixed !== row[field]) patch[field] = fixed;
+      }
+      if (isStockFace(row.image) || !row.image) {
+        // Seeded doctors get their online portrait; a real uploaded
+        // photo (ImgBB/Google URL) is never overwritten.
+        const generated = name === 'doctors' ? DOCTOR_IMAGE_BY_NAME[row.name] : (row.doctorId === 'doc-1' ? DOCTOR_IMAGE_BY_NAME['Dr. Ariful Islam'] : '');
+        if (generated) patch.image = generated;
+        else if (isStockFace(row.image)) patch.image = '';
+      }
+      if (Object.keys(patch).length) await store.update(name, row.id, patch);
+    }
+  }
 }
 
 async function initData() {
@@ -444,14 +572,33 @@ async function initData() {
     const seed = buildSeed();
     for (const name of COLLECTIONS) memory[name] = seed[name];
     mode = 'demo';
-    console.log('CareSync: demo mode (in-memory seeded data). Set MONGODB_URI for MongoDB.');
+    console.log('ShebaSlot: demo mode (in-memory seeded data). Set MONGODB_URI for MongoDB.');
     createAuth();
+    await migrateLegacyBrand();
     await provisionSeedAuthUsers();
     return;
   }
-  const client = new MongoClient(uri);
+  const client = new MongoClient(uri, { serverSelectionTimeoutMS: 8000 });
   mongoClient = client;
-  await client.connect();
+  try {
+    await client.connect();
+  } catch (err) {
+    // Local dev safety net: a wrong MONGODB_URI password used to kill the
+    // server before it ever listened, so the client only showed
+    // "Could not reach the ShebaSlot server". Outside production, fall
+    // back to demo mode with a loud warning instead of exiting.
+    if (process.env.NODE_ENV === 'production') throw err;
+    console.error('ShebaSlot: MongoDB connect failed:', err.message);
+    console.error('ShebaSlot: falling back to DEMO mode for local run. Fix MONGODB_URI in server/.env (Atlas password) to use the real database.');
+    mongoClient = null;
+    const seed = buildSeed();
+    for (const name of COLLECTIONS) memory[name] = seed[name];
+    mode = 'demo';
+    createAuth();
+    await migrateLegacyBrand();
+    await provisionSeedAuthUsers();
+    return;
+  }
   let dbName = '';
   try { dbName = new URL(uri).pathname.replace(/^\//, ''); } catch { dbName = ''; }
   db = client.db(dbName || 'caresync_db');
@@ -463,8 +610,9 @@ async function initData() {
     db.collection('slots').createIndex({ doctorId: 1, date: 1 }).catch(() => {}),
     db.collection('appointments').createIndex({ doctorId: 1, date: 1 }).catch(() => {}),
   ]);
-  console.log(`CareSync: connected to MongoDB (db: ${db.databaseName}).`);
+  console.log(`ShebaSlot: connected to MongoDB (db: ${db.databaseName}).`);
   createAuth();
+  await migrateLegacyBrand();
   await provisionSeedAuthUsers();
 }
 
@@ -544,7 +692,14 @@ function createAuth() {
 // link them to the app user rows, so demo-box logins work in both modes.
 async function provisionSeedAuthUsers() {
   for (const seedLogin of SEED_LOGINS) {
-    const appUser = await store.findOne('users', { email: seedLogin.email });
+    let appUser = await store.findOne('users', { email: seedLogin.email });
+    if (!appUser && seedLogin.legacyEmail) {
+      // ShebaSlot rename: migrate the seeded demo account from its old
+      // @caresync.com email so live databases keep working with the new
+      // demo-box emails. The old BetterAuth account is left untouched.
+      const legacyUser = await store.findOne('users', { email: seedLogin.legacyEmail });
+      if (legacyUser) appUser = await store.update('users', legacyUser.id, { email: seedLogin.email, authUserId: null });
+    }
     if (!appUser) continue;
     let baUser = await baFindUserByEmail(seedLogin.email);
     if (!baUser) {
@@ -558,7 +713,7 @@ async function provisionSeedAuthUsers() {
         });
         baUser = created.user;
       } catch (err) {
-        console.error(`CareSync: could not provision BetterAuth seed user ${seedLogin.email}:`, err.message);
+        console.error(`ShebaSlot: could not provision BetterAuth seed user ${seedLogin.email}:`, err.message);
         continue;
       }
     }
@@ -641,11 +796,11 @@ async function createOperatorDoctor(user, body = {}) {
     qualifications: body.qualifications || 'MBBS',
     bmdc: body.bmdc || 'Pending verification',
     fee: Number(body.fee) || 800, rating: 4.5, reviewsCount: 0,
-    clinic: body.clinic || 'CareSync Partner Clinic',
+    clinic: body.clinic || 'ShebaSlot Partner Clinic',
     city: body.city || 'Dhaka',
     location: body.location || `${body.city || 'Dhaka'}, Bangladesh`,
     experience: body.experience || '5 years',
-    about: body.about || `${user.name} is a ${department.toLowerCase()} specialist on CareSync. Profile pending admin verification.`,
+    about: body.about || `${user.name} is a ${department.toLowerCase()} specialist on ShebaSlot. Profile pending admin verification.`,
     verified: false, status: 'pending', userId: user.id,
   });
   return store.update('users', user.id, { doctorId: doctor.id });
@@ -666,9 +821,9 @@ async function provisionAppUser(identity) {
   }
   const role = identity.role === 'operator' ? 'operator' : 'patient';
   user = await store.insert('users', {
-    name: identity.name || email.split('@')[0] || 'CareSync User',
+    name: identity.name || email.split('@')[0] || 'ShebaSlot User',
     email, role, authUserId: identity.id || null,
-    image: identity.image || `https://i.pravatar.cc/300?img=${role === 'operator' ? 12 : 11}`,
+    image: identity.image || '',
     bio: '', phone: identity.phone || '', doctorId: null,
   });
   if (role === 'operator') user = await createOperatorDoctor(user, {});
@@ -703,7 +858,7 @@ const validPassword = (pw) => typeof pw === 'string' && pw.length >= 6 && /[A-Z]
 const PASSWORD_MESSAGE = 'Password must be at least 6 characters with at least 1 uppercase letter, 1 lowercase letter and 1 special character (e.g. @, #, !).';
 
 // ---------------------------------------------------------------- health / auth routes
-app.get('/api/health', (req, res) => res.json({ ok: true, service: 'CareSync API', mode, auth: 'better-auth', paymentProvider: paymentProvider() }));
+app.get('/api/health', (req, res) => res.json({ ok: true, service: 'ShebaSlot API', mode, auth: 'better-auth', paymentProvider: paymentProvider() }));
 
 app.post('/api/auth/register', wrap(async (req, res) => {
   const { name, email, password, role = 'patient', image } = req.body || {};
@@ -735,7 +890,7 @@ app.post('/api/auth/register', wrap(async (req, res) => {
   let user = await store.insert('users', {
     name: String(name).trim(), email: normalizedEmail, role,
     authUserId: created.user.id,
-    image: image || `https://i.pravatar.cc/300?img=${role === 'operator' ? 12 : 11}`,
+    image: image || '',
     bio: '', phone: req.body.phone || '', doctorId: null,
   });
   if (role === 'operator') user = await createOperatorDoctor(user, req.body);
@@ -744,7 +899,7 @@ app.post('/api/auth/register', wrap(async (req, res) => {
     token: await issueJwt(created.token), user: publicUser(user),
     message: role === 'operator'
       ? 'Operator account created. Your doctor profile is pending admin approval.'
-      : 'Account created successfully. Welcome to CareSync!',
+      : 'Account created successfully. Welcome to ShebaSlot!',
   });
 }));
 
@@ -763,7 +918,7 @@ app.post('/api/auth/login', wrap(async (req, res) => {
   if (user.role === 'operator' && user.doctorId) {
     const doctor = await store.byId('doctors', user.doctorId);
     if (doctor && doctor.status === 'suspended') {
-      return res.status(403).json({ message: 'Your doctor account has been suspended. Please contact CareSync support.' });
+      return res.status(403).json({ message: 'Your doctor account has been suspended. Please contact ShebaSlot support.' });
     }
   }
   return res.json({ token: await issueJwt(signedIn.token), user: publicUser(user) });
@@ -900,7 +1055,8 @@ app.get('/api/doctors/:id', wrap(async (req, res) => {
     .sort((a, b) => `${a.date}${a.startTime}`.localeCompare(`${b.date}${b.startTime}`));
   const reviews = (await store.find('reviews', { doctorId: doctor.id }))
     .sort((a, b) => b.date.localeCompare(a.date));
-  return res.json({ doctor, slots, reviews });
+  const avgRating = reviews.length ? Math.round((reviews.reduce((sum, r) => sum + Number(r.rating || 0), 0) / reviews.length) * 10) / 10 : (doctor.rating || 0);
+  return res.json({ doctor: { ...doctor, avgRating, reviewCount: reviews.length }, slots, reviews });
 }));
 
 app.get('/api/departments', wrap(async (req, res) => {
@@ -1031,6 +1187,7 @@ async function markStripeSessionPaid(session) {
   const updatedAppointment = await store.update('appointments', appointment.id, {
     status: 'Confirmed', paymentStatus: 'Paid', transactionId: payment.transactionId,
   });
+  await notifyAppointmentConfirmed(updatedAppointment);
   return { appointment: updatedAppointment, payment: updatedPayment };
 }
 
@@ -1134,6 +1291,7 @@ app.post('/api/appointments', requireAuth, requireRole('patient'), wrap(async (r
     transactionId: '', createdAt: new Date().toISOString(),
   });
   await store.update('slots', slot.id, { status: 'booked' }); // reserve the slot
+  await notifyBookingCreated(appointment);
   try {
     const result = await createPaymentFor(req, appointment);
     return res.status(201).json(result);
@@ -1179,6 +1337,7 @@ app.post('/api/payments/demo/confirm', requireAuth, requireRole('patient'), wrap
       status: 'Confirmed', paymentStatus: 'Paid', transactionId: payment.transactionId,
     });
     message = 'Payment successful. Your appointment is confirmed.';
+    await notifyAppointmentConfirmed(updatedAppointment);
   } else if (outcome === 'fail') {
     updatedPayment = await store.update('payments', payment.id, { status: 'Failed' });
     message = 'Payment failed. Your slot is still reserved — please retry payment.';
@@ -1231,9 +1390,10 @@ async function sslCallback(req, res, outcome) {
     } catch { valid = false; }
     if (valid) {
       await store.update('payments', payment.id, { status: 'Paid' });
-      await store.update('appointments', payment.appointmentId, {
+      const confirmedAppt = await store.update('appointments', payment.appointmentId, {
         status: 'Confirmed', paymentStatus: 'Paid', transactionId: tranId,
       });
+      await notifyAppointmentConfirmed(confirmedAppt);
     } else {
       await store.update('payments', payment.id, { status: 'Failed' });
       finalOutcome = 'fail';
@@ -1252,7 +1412,9 @@ app.post('/api/payments/sslcommerz/cancel', wrap((req, res) => sslCallback(req, 
 app.get('/api/appointments/my', requireAuth, requireRole('patient'), wrap(async (req, res) => {
   const appointments = (await store.find('appointments', { patientId: req.user.id }))
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
-  return res.json({ appointments });
+  const myReviews = await store.find('reviews', { patientId: req.user.id });
+  const reviewByAppointment = new Map(myReviews.map((r) => [r.appointmentId, r]));
+  return res.json({ appointments: appointments.map((a) => ({ ...a, myReview: reviewByAppointment.get(a.id) || null })) });
 }));
 
 app.get('/api/appointments/queue', requireAuth, requireRole('operator'), wrap(async (req, res) => {
@@ -1270,6 +1432,8 @@ app.put('/api/appointments/:id/cancel', requireAuth, requireRole('patient'), wra
     return res.status(409).json({ message: `A ${appointment.status} appointment cannot be cancelled.` });
   }
   const updated = await store.update('appointments', appointment.id, { status: 'Cancelled' });
+  const cancelOp = await operatorUserFor(appointment.doctorId);
+  if (cancelOp) await notify(cancelOp.id, { type: 'cancelled', title: 'Appointment cancelled', message: `${appointment.patientName} cancelled the appointment on ${apptWhen(appointment)}.`, appointmentId: appointment.id, dedupeKey: `cancelled-op-${appointment.id}` });
   if (appointment.slotId) await store.update('slots', appointment.slotId, { status: 'available' });
   return res.json({ appointment: updated, message: 'Appointment cancelled and slot released.' });
 }));
@@ -1292,6 +1456,12 @@ app.put('/api/appointments/:id/status', requireAuth, requireRole('operator'), wr
   if (prescription !== undefined) patch.prescription = prescription;
   if (notes !== undefined) patch.notes = notes;
   const updated = await store.update('appointments', appointment.id, patch);
+  if (patch.status && patch.status !== appointment.status) {
+    await notify(appointment.patientId, { type: 'status', title: 'Appointment update', message: `Your appointment with ${appointment.doctorName} on ${apptWhen(appointment)} is now ${patch.status}.`, appointmentId: appointment.id, dedupeKey: `status-${appointment.id}-${patch.status}` });
+  }
+  if (patch.prescription && patch.prescription !== appointment.prescription) {
+    await notify(appointment.patientId, { type: 'prescription', title: 'Prescription ready', message: `${appointment.doctorName} added a prescription for your ${appointment.date} visit. You can download it from your dashboard.`, appointmentId: appointment.id, dedupeKey: `prescription-${appointment.id}-${Date.now()}` });
+  }
   return res.json({ appointment: updated, message: 'Appointment updated successfully.' });
 }));
 
@@ -1300,6 +1470,83 @@ app.get('/api/payments/my', requireAuth, requireRole('patient'), wrap(async (req
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
     .map(publicPayment);
   return res.json({ payments });
+}));
+
+
+// ---------------------------------------------------------------- notifications API
+app.get('/api/notifications', requireAuth, wrap(async (req, res) => {
+  await generateReminders(req.user);
+  const notifications = (await store.find('notifications', { userId: req.user.id }))
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  return res.json({ notifications, unreadCount: notifications.filter((n) => !n.read).length });
+}));
+app.put('/api/notifications/read-all', requireAuth, wrap(async (req, res) => {
+  const mine = await store.find('notifications', { userId: req.user.id });
+  for (const n of mine.filter((x) => !x.read)) await store.update('notifications', n.id, { read: true });
+  return res.json({ message: 'All notifications marked as read.', unreadCount: 0 });
+}));
+app.put('/api/notifications/:id/read', requireAuth, wrap(async (req, res) => {
+  const notification = await store.byId('notifications', req.params.id);
+  if (!notification) return res.status(404).json({ message: 'Notification not found.' });
+  if (notification.userId !== req.user.id) return res.status(403).json({ message: 'This notification belongs to another user.' });
+  const updated = await store.update('notifications', notification.id, { read: true });
+  return res.json({ notification: updated });
+}));
+
+// ---------------------------------------------------------------- reviews
+app.post('/api/reviews', requireAuth, requireRole('patient'), wrap(async (req, res) => {
+  const { appointmentId, comment = '' } = req.body || {};
+  const rating = Number(req.body?.rating);
+  if (!appointmentId) return res.status(400).json({ message: 'appointmentId is required.' });
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
+    return res.status(400).json({ message: 'Rating must be a whole number between 1 and 5.' });
+  }
+  const appointment = await store.byId('appointments', appointmentId);
+  if (!appointment) return res.status(404).json({ message: 'Appointment not found.' });
+  if (appointment.patientId !== req.user.id) return res.status(403).json({ message: 'You can only review your own appointments.' });
+  if (appointment.status !== 'Completed') {
+    return res.status(409).json({ message: 'You can review a doctor only after the appointment is completed.' });
+  }
+  const existing = await store.findOne('reviews', { appointmentId: appointment.id });
+  if (existing) return res.status(409).json({ message: 'You have already reviewed this appointment.' });
+  const review = await store.insert('reviews', {
+    doctorId: appointment.doctorId, patientId: req.user.id, appointmentId: appointment.id,
+    name: req.user.name, patientName: req.user.name, rating,
+    comment: String(comment).trim(), text: String(comment).trim(),
+    date: todayStr(0), createdAt: new Date().toISOString(),
+  });
+  const doctor = await store.byId('doctors', appointment.doctorId);
+  if (doctor) {
+    const count = Number(doctor.reviewsCount || 0);
+    const newRating = Math.round((((Number(doctor.rating || 0) * count) + rating) / (count + 1)) * 10) / 10;
+    await store.update('doctors', doctor.id, { rating: newRating, reviewsCount: count + 1 });
+  }
+  const op = await operatorUserFor(appointment.doctorId);
+  if (op) await notify(op.id, { type: 'review', title: 'New patient review', message: `${req.user.name} rated you ${rating}/5 after the ${appointment.date} visit.`, appointmentId: appointment.id, dedupeKey: `review-${review.id}` });
+  return res.status(201).json({ review, message: 'Thank you! Your review has been published.' });
+}));
+
+// ---------------------------------------------------------------- prescription
+app.get('/api/appointments/:id/prescription', requireAuth, wrap(async (req, res) => {
+  const appointment = await store.byId('appointments', req.params.id);
+  if (!appointment) return res.status(404).json({ message: 'Appointment not found.' });
+  const allowed = req.user.role === 'admin'
+    || (req.user.role === 'patient' && appointment.patientId === req.user.id)
+    || (req.user.role === 'operator' && appointment.doctorId === req.user.doctorId);
+  if (!allowed) return res.status(403).json({ message: 'This prescription belongs to another patient.' });
+  if (!String(appointment.prescription || '').trim()) {
+    return res.status(404).json({ message: 'No prescription has been added for this appointment yet.' });
+  }
+  return res.json({
+    prescription: {
+      appointmentId: appointment.id, patientName: appointment.patientName,
+      patientPhone: appointment.patientPhone || '', doctorName: appointment.doctorName,
+      department: appointment.department, clinic: appointment.clinic, bmdc: appointment.bmdc || '',
+      date: appointment.date, startTime: appointment.startTime, mode: appointment.mode,
+      symptoms: appointment.symptoms || '', prescription: appointment.prescription,
+      notes: appointment.notes || '',
+    },
+  });
 }));
 
 // ---------------------------------------------------------------- wishlist
@@ -1550,7 +1797,7 @@ app.post('/api/contact', wrap(async (req, res) => {
 }));
 
 // ---------------------------------------------------------------- AI symptom triage
-const DISCLAIMER = 'CareSync AI provides general guidance only and does not replace professional medical advice, diagnosis or treatment. Always consult a qualified doctor for your condition.';
+const DISCLAIMER = 'ShebaSlot AI provides general guidance only and does not replace professional medical advice, diagnosis or treatment. Always consult a qualified doctor for your condition.';
 
 const TRIAGE_RULES = [
   { department: 'Cardiology', keywords: ['chest', 'heart', 'breath', 'palpitation', 'blood pressure', 'bp ', 'বুক ব্যথা', 'বুকে ব্যথা', 'বুক ধড়ফড়', 'শ্বাসকষ্ট', 'হার্ট', 'রক্তচাপ'], emergency: true },
@@ -1571,7 +1818,7 @@ const DEPARTMENT_BN = {
   Dentistry: 'ডেন্টিস্ট্রি (দাঁত)', Gastroenterology: 'গ্যাস্ট্রোএন্টারোলজি (পেট/লিভার)',
   Gynecology: 'গাইনোকোলজি (স্ত্রীরোগ)', 'General Medicine': 'জেনারেল মেডিসিন (সাধারণ চিকিৎসা)',
 };
-const DISCLAIMER_BN = 'CareSync AI শুধু সাধারণ ধারণা দেয় — এটি পেশাদার চিকিৎসা পরামর্শ, রোগ নির্ণয় বা চিকিৎসার বিকল্প নয়। আপনার অবস্থার জন্য অবশ্যই একজন যোগ্য ডাক্তারের পরামর্শ নিন।';
+const DISCLAIMER_BN = 'ShebaSlot AI শুধু সাধারণ ধারণা দেয় — এটি পেশাদার চিকিৎসা পরামর্শ, রোগ নির্ণয় বা চিকিৎসার বিকল্প নয়। আপনার অবস্থার জন্য অবশ্যই একজন যোগ্য ডাক্তারের পরামর্শ নিন।';
 const isBangla = (text) => /[\u0980-\u09FF]/.test(String(text || ''));
 
 function triageFallback(message) {
@@ -1597,7 +1844,7 @@ async function geminiChat(message) {
   if (!apiKey) return null;
   const model = process.env.GEMINI_MODEL || 'gemini-2.0-flash';
   const deptNames = DEPARTMENTS.map(([name]) => name).join(', ');
-  const prompt = `You are CareSync AI, a friendly medical triage assistant for a Bangladesh doctor-booking platform. A patient says: "${message}". Respond with ONLY a JSON object: {"reply": "...", "department": "..."}. IMPORTANT: reply in the same language the patient used — if the patient wrote in Bangla (বাংলা), the whole reply must be in Bangla; if English, reply in English; if Banglish, reply in Bangla. The reply must be empathetic, give safe general triage guidance (no definitive diagnosis, no specific prescription), recommend seeing a doctor, include a short safety disclaimer in the same language, and include an emergency warning if symptoms sound urgent (e.g. chest pain, breathing difficulty). Department must be exactly one of: ${deptNames}.`;
+  const prompt = `You are ShebaSlot AI, a friendly medical triage assistant for a Bangladesh doctor-booking platform. A patient says: "${message}". Respond with ONLY a JSON object: {"reply": "...", "department": "..."}. IMPORTANT: reply in the same language the patient used — if the patient wrote in Bangla (বাংলা), the whole reply must be in Bangla; if English, reply in English; if Banglish, reply in Bangla. The reply must be empathetic, give safe general triage guidance (no definitive diagnosis, no specific prescription), recommend seeing a doctor, include a short safety disclaimer in the same language, and include an emergency warning if symptoms sound urgent (e.g. chest pain, breathing difficulty). Department must be exactly one of: ${deptNames}.`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 12000);
   try {
@@ -1651,9 +1898,9 @@ app.use((err, req, res, next) => {
 
 initData()
   .then(() => {
-    app.listen(PORT, () => console.log(`CareSync API running on port ${PORT} (mode: ${mode})`));
+    app.listen(PORT, () => console.log(`ShebaSlot API running on port ${PORT} (mode: ${mode})`));
   })
   .catch((err) => {
-    console.error('Failed to start CareSync API:', err);
+    console.error('Failed to start ShebaSlot API:', err);
     process.exit(1);
   });
