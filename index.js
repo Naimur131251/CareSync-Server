@@ -1,23 +1,30 @@
 // CareSync API — single-file Express server (ESM)
-// Demo mode: no env needed, runs on in-memory seeded data.
-// MongoDB mode: set MONGODB_URI; auto-seeds if the database is empty.
+// Auth: BetterAuth (email/password + Google) with the JWT plugin issuing
+// bearer JWTs that the Express role middleware verifies (401/403).
+// Demo mode: no env needed, runs on in-memory seeded data (BetterAuth
+// memory adapter). MongoDB mode: set MONGODB_URI; auto-seeds if empty
+// (BetterAuth MongoDB adapter, collections: user/session/account/...).
 import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
-import bcrypt from 'bcryptjs';
-import jwt from 'jsonwebtoken';
 import crypto from 'node:crypto';
 import { MongoClient, ObjectId } from 'mongodb';
+import { betterAuth } from 'better-auth';
+import { memoryAdapter } from 'better-auth/adapters/memory';
+import { mongodbAdapter } from 'better-auth/adapters/mongodb';
+import { jwt, bearer } from 'better-auth/plugins';
+import { toNodeHandler } from 'better-auth/node';
 
 dotenv.config();
 
 const PORT = process.env.PORT || 5000;
 const CLIENT_URL = (process.env.CLIENT_URL || 'http://localhost:3000').replace(/\/$/, '');
-const JWT_SECRET = process.env.JWT_SECRET || 'caresync-demo-secret-change-me-in-production';
+const BETTER_AUTH_SECRET = process.env.BETTER_AUTH_SECRET || process.env.JWT_SECRET
+  || 'caresync-demo-better-auth-secret-change-me-in-production-0123456789';
+const BETTER_AUTH_URL = (process.env.BETTER_AUTH_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
 const GOOGLE = {
   clientId: process.env.GOOGLE_CLIENT_ID || '',
   clientSecret: process.env.GOOGLE_CLIENT_SECRET || '',
-  redirectUri: process.env.GOOGLE_REDIRECT_URI || '',
 };
 const SSL = {
   storeId: process.env.SSLCOMMERZ_STORE_ID || '',
@@ -26,7 +33,7 @@ const SSL = {
 };
 const sslConfigured = () => Boolean(SSL.storeId && SSL.storePassword);
 const sslBase = () => (SSL.isLive ? 'https://securepay.sslcommerz.com' : 'https://sandbox.sslcommerz.com');
-const googleConfigured = () => Boolean(GOOGLE.clientId && GOOGLE.clientSecret && GOOGLE.redirectUri);
+const googleConfigured = () => Boolean(GOOGLE.clientId && GOOGLE.clientSecret);
 
 // ---------------------------------------------------------------- helpers
 const todayStr = (offsetDays = 0) => {
@@ -125,6 +132,14 @@ const SLOT_TIMES = [
   ['16:00', '16:30'], ['17:30', '18:00'], ['19:00', '19:30'],
 ];
 
+// Demo test accounts (also listed in the README + login page demo box).
+// Provisioned into BetterAuth at boot so they work in demo + Mongo modes.
+const SEED_LOGINS = [
+  { email: 'admin@caresync.com', password: 'Admin@123' },
+  { email: 'doctor@caresync.com', password: 'Doctor@123' },
+  { email: 'patient@caresync.com', password: 'Patient@123' },
+];
+
 function buildSeed() {
   const departments = DEPARTMENTS.map(([name, icon, description], i) => ({
     id: `dept-${i + 1}`, name, icon, description,
@@ -151,18 +166,18 @@ function buildSeed() {
   const users = [
     {
       id: 'user-admin', name: 'CareSync Admin', email: 'admin@caresync.com',
-      password: bcrypt.hashSync('Admin@123', 10), role: 'admin',
+      authUserId: null, role: 'admin',
       image: 'https://i.pravatar.cc/300?img=8', bio: 'CareSync platform administrator.',
       phone: '+880 1700-000001', doctorId: null,
     },
     {
       id: 'user-operator', name: doctors[0].name, email: 'doctor@caresync.com',
-      password: bcrypt.hashSync('Doctor@123', 10), role: 'operator',
+      authUserId: null, role: 'operator',
       image: doctors[0].image, bio: doctors[0].about, phone: '+880 1700-000002', doctorId: 'doc-1',
     },
     {
       id: 'user-patient', name: 'Rahim Uddin', email: 'patient@caresync.com',
-      password: bcrypt.hashSync('Patient@123', 10), role: 'patient',
+      authUserId: null, role: 'patient',
       image: 'https://i.pravatar.cc/300?img=11', bio: 'CareSync patient from Dhaka.',
       phone: '+880 1700-000003', doctorId: null,
     },
@@ -291,6 +306,9 @@ function buildSeed() {
 const COLLECTIONS = ['users', 'doctors', 'departments', 'clinics', 'testimonials', 'slots', 'reviews', 'appointments', 'payments', 'wishlist', 'tickets'];
 let mode = 'demo';
 let db = null;
+let mongoClient = null;
+let auth = null; // BetterAuth instance, created in initData()
+const authMemory = { user: [], session: [], account: [], verification: [], jwks: [] };
 const memory = Object.fromEntries(COLLECTIONS.map((c) => [c, []]));
 
 const toApi = (doc) => {
@@ -410,9 +428,12 @@ async function initData() {
     for (const name of COLLECTIONS) memory[name] = seed[name];
     mode = 'demo';
     console.log('CareSync: demo mode (in-memory seeded data). Set MONGODB_URI for MongoDB.');
+    createAuth();
+    await provisionSeedAuthUsers();
     return;
   }
   const client = new MongoClient(uri);
+  mongoClient = client;
   await client.connect();
   let dbName = '';
   try { dbName = new URL(uri).pathname.replace(/^\//, ''); } catch { dbName = ''; }
@@ -426,12 +447,112 @@ async function initData() {
     db.collection('appointments').createIndex({ doctorId: 1, date: 1 }).catch(() => {}),
   ]);
   console.log(`CareSync: connected to MongoDB (db: ${db.databaseName}).`);
+  createAuth();
+  await provisionSeedAuthUsers();
+}
+
+// ---------------------------------------------------------------- BetterAuth
+// BetterAuth owns credentials, sessions and JWT issuing. The app `users`
+// collection stays the profile/role source for dashboards, appointments and
+// admin user management; rows link to BetterAuth via authUserId + email.
+async function baFindUserByEmail(email) {
+  if (mode === 'mongodb') return db.collection('user').findOne({ email });
+  return authMemory.user.find((u) => u.email === email) || null;
+}
+async function baUpdateUserByEmail(email, patch) {
+  if (mode === 'mongodb') {
+    await db.collection('user').updateOne({ email }, { $set: { ...patch, updatedAt: new Date() } });
+    return;
+  }
+  const found = authMemory.user.find((u) => u.email === email);
+  if (found) Object.assign(found, patch);
+}
+
+function createAuth() {
+  const secureCookies = BETTER_AUTH_URL.startsWith('https://');
+  auth = betterAuth({
+    secret: BETTER_AUTH_SECRET,
+    baseURL: BETTER_AUTH_URL,
+    database: mode === 'mongodb'
+      ? mongodbAdapter(db, { client: mongoClient, transaction: false })
+      : memoryAdapter(authMemory),
+    emailAndPassword: { enabled: true, minPasswordLength: 6, autoSignIn: true },
+    socialProviders: googleConfigured() ? {
+      google: { clientId: GOOGLE.clientId, clientSecret: GOOGLE.clientSecret },
+    } : {},
+    account: { accountLinking: { enabled: true, trustedProviders: ['google'] } },
+    user: {
+      additionalFields: {
+        role: { type: 'string', required: false, defaultValue: 'patient', input: true },
+        phone: { type: 'string', required: false, input: true },
+      },
+    },
+    databaseHooks: {
+      user: {
+        create: {
+          // Public sign-up can never self-assign admin (Google = patient).
+          before: async (user) => ({
+            data: { ...user, role: ['patient', 'operator'].includes(user.role) ? user.role : 'patient' },
+          }),
+        },
+      },
+    },
+    session: { expiresIn: 60 * 60 * 24 * 7, updateAge: 60 * 60 * 24 },
+    trustedOrigins: [CLIENT_URL, 'http://localhost:3000', 'http://127.0.0.1:3000'],
+    advanced: secureCookies ? {
+      useSecureCookies: true,
+      defaultCookieAttributes: { sameSite: 'none', secure: true, httpOnly: true },
+    } : {},
+    plugins: [
+      // Instructor requirement: JWT implemented via the BetterAuth JWT
+      // plugin. Clients send it as Authorization: Bearer <jwt>; the Express
+      // middleware below verifies it and enforces roles (401/403).
+      jwt({
+        jwt: {
+          expirationTime: '7d',
+          definePayload: ({ user }) => ({
+            id: user.id, email: user.email, name: user.name,
+            image: user.image || '', phone: user.phone || '',
+            role: user.role || 'patient',
+          }),
+        },
+      }),
+      bearer(),
+    ],
+  });
+  return auth;
+}
+
+// Create BetterAuth accounts for the 3 seeded test users (idempotent) and
+// link them to the app user rows, so demo-box logins work in both modes.
+async function provisionSeedAuthUsers() {
+  for (const seedLogin of SEED_LOGINS) {
+    const appUser = await store.findOne('users', { email: seedLogin.email });
+    if (!appUser) continue;
+    let baUser = await baFindUserByEmail(seedLogin.email);
+    if (!baUser) {
+      try {
+        const created = await auth.api.signUpEmail({
+          body: {
+            name: appUser.name, email: seedLogin.email, password: seedLogin.password,
+            image: appUser.image || undefined, phone: appUser.phone || '',
+            role: appUser.role === 'operator' ? 'operator' : 'patient',
+          },
+        });
+        baUser = created.user;
+      } catch (err) {
+        console.error(`CareSync: could not provision BetterAuth seed user ${seedLogin.email}:`, err.message);
+        continue;
+      }
+    }
+    // Admin is only ever assigned server-side, never via public sign-up.
+    if (baUser.role !== appUser.role) await baUpdateUserByEmail(seedLogin.email, { role: appUser.role });
+    if (appUser.authUserId !== baUser.id) await store.update('users', appUser.id, { authUserId: baUser.id });
+  }
 }
 
 // ---------------------------------------------------------------- app / auth
 const app = express();
-app.use(express.json({ limit: '1mb' }));
-app.use(express.urlencoded({ extended: true }));
 app.use(cors({
   origin: (origin, callback) => {
     if (!origin) return callback(null, true);
@@ -440,6 +561,21 @@ app.use(cors({
   },
   credentials: true,
 }));
+
+// BetterAuth handler must run before express.json(). Our own /api/auth/*
+// wrapper routes (register/login/me/profile/google-status) are defined
+// below with the normal JSON body parser, so they bypass this mount.
+const CUSTOM_AUTH_PATHS = new Set([
+  '/api/auth/register', '/api/auth/login', '/api/auth/me',
+  '/api/auth/profile', '/api/auth/google/status',
+]);
+app.all('/api/auth/*', (req, res, next) => {
+  if (CUSTOM_AUTH_PATHS.has(req.path)) return next();
+  if (!auth) return res.status(503).json({ message: 'Auth service is starting. Please try again.' });
+  return toNodeHandler(auth)(req, res);
+});
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true }));
 
 const publicUser = (user) => (user ? {
   id: user.id, name: user.name, email: user.email, role: user.role,
@@ -450,19 +586,72 @@ const publicPayment = (payment) => {
   const { doctorId, ...rest } = payment;
   return rest;
 };
-const signToken = (user) => jwt.sign({ id: user.id, role: user.role }, JWT_SECRET, { expiresIn: '7d' });
+// Issue a BetterAuth JWT (JWT plugin) for a BetterAuth session token.
+async function issueJwt(sessionToken) {
+  const result = await auth.api.getToken({
+    headers: new Headers({ authorization: `Bearer ${sessionToken}` }),
+  });
+  return result.token;
+}
 
-const auth = wrap(async (req, res, next) => {
+async function createOperatorDoctor(user, body = {}) {
+  const department = body.department || 'General Medicine';
+  const doctor = await store.insert('doctors', {
+    name: user.name, image: user.image, department,
+    specialty: body.specialty || `${department} Specialist`,
+    qualifications: body.qualifications || 'MBBS',
+    bmdc: body.bmdc || 'Pending verification',
+    fee: Number(body.fee) || 800, rating: 4.5, reviewsCount: 0,
+    clinic: body.clinic || 'CareSync Partner Clinic',
+    city: body.city || 'Dhaka',
+    location: body.location || `${body.city || 'Dhaka'}, Bangladesh`,
+    experience: body.experience || '5 years',
+    about: body.about || `${user.name} is a ${department.toLowerCase()} specialist on CareSync. Profile pending admin verification.`,
+    verified: false, status: 'pending', userId: user.id,
+  });
+  return store.update('users', user.id, { doctorId: doctor.id });
+}
+
+// Find (or provision) the app user row for a verified BetterAuth identity.
+// Google sign-ins and direct BetterAuth sign-ups land here as patients
+// (operators get a pending doctor profile), never as admin.
+async function provisionAppUser(identity) {
+  const email = String(identity.email || '').toLowerCase().trim();
+  let user = identity.id ? await store.findOne('users', { authUserId: identity.id }) : null;
+  if (!user && email) user = await store.findOne('users', { email });
+  if (user) {
+    if (identity.id && user.authUserId !== identity.id) {
+      user = await store.update('users', user.id, { authUserId: identity.id });
+    }
+    return user;
+  }
+  const role = identity.role === 'operator' ? 'operator' : 'patient';
+  user = await store.insert('users', {
+    name: identity.name || email.split('@')[0] || 'CareSync User',
+    email, role, authUserId: identity.id || null,
+    image: identity.image || `https://i.pravatar.cc/300?img=${role === 'operator' ? 12 : 11}`,
+    bio: '', phone: identity.phone || '', doctorId: null,
+  });
+  if (role === 'operator') user = await createOperatorDoctor(user, {});
+  return user;
+}
+
+// Challenge 3: JWT role middleware. Verifies the BetterAuth JWT plugin
+// token; clean 401 without/with an invalid token, 403 handled by
+// requireRole below.
+const requireAuth = wrap(async (req, res, next) => {
   const header = req.headers.authorization || '';
   const token = header.startsWith('Bearer ') ? header.slice(7) : null;
   if (!token) return res.status(401).json({ message: 'Authentication required. Please log in.' });
-  let payload;
-  try { payload = jwt.verify(token, JWT_SECRET); } catch {
+  let payload = null;
+  try {
+    const verified = await auth.api.verifyJWT({ body: { token } });
+    payload = verified?.payload || null;
+  } catch { payload = null; }
+  if (!payload || !payload.email) {
     return res.status(401).json({ message: 'Invalid or expired token. Please log in again.' });
   }
-  const user = await store.byId('users', payload.id);
-  if (!user) return res.status(401).json({ message: 'Account no longer exists. Please log in again.' });
-  req.user = user;
+  req.user = await provisionAppUser(payload);
   return next();
 });
 const requireRole = (...roles) => (req, res, next) => {
@@ -475,7 +664,7 @@ const validPassword = (pw) => typeof pw === 'string' && pw.length >= 6 && /[A-Z]
 const PASSWORD_MESSAGE = 'Password must be at least 6 characters with at least 1 uppercase letter, 1 lowercase letter and 1 special character (e.g. @, #, !).';
 
 // ---------------------------------------------------------------- health / auth routes
-app.get('/api/health', (req, res) => res.json({ ok: true, service: 'CareSync API', mode }));
+app.get('/api/health', (req, res) => res.json({ ok: true, service: 'CareSync API', mode, auth: 'better-auth' }));
 
 app.post('/api/auth/register', wrap(async (req, res) => {
   const { name, email, password, role = 'patient', image } = req.body || {};
@@ -485,35 +674,35 @@ app.post('/api/auth/register', wrap(async (req, res) => {
   if (!validPassword(password)) return res.status(400).json({ message: PASSWORD_MESSAGE });
   const normalizedEmail = String(email).toLowerCase().trim();
   const existing = await store.findOne('users', { email: normalizedEmail });
-  if (existing) return res.status(409).json({ message: 'An account with this email already exists. Please log in.' });
+  if (existing || await baFindUserByEmail(normalizedEmail)) {
+    return res.status(409).json({ message: 'An account with this email already exists. Please log in.' });
+  }
+
+  // Credentials + session are created by BetterAuth; the app row + pending
+  // doctor profile are provisioned here and linked by authUserId.
+  let created;
+  try {
+    created = await auth.api.signUpEmail({
+      body: {
+        name: String(name).trim(), email: normalizedEmail, password,
+        image: image || undefined, phone: req.body.phone || '', role,
+      },
+    });
+  } catch (err) {
+    const status = err.status === 'UNPROCESSABLE_ENTITY' ? 409 : 400;
+    return res.status(status).json({ message: err.body?.message || 'Could not create the account. Please try again.' });
+  }
 
   let user = await store.insert('users', {
-    name: String(name).trim(), email: normalizedEmail,
-    password: bcrypt.hashSync(password, 10), role,
+    name: String(name).trim(), email: normalizedEmail, role,
+    authUserId: created.user.id,
     image: image || `https://i.pravatar.cc/300?img=${role === 'operator' ? 12 : 11}`,
     bio: '', phone: req.body.phone || '', doctorId: null,
   });
-
-  if (role === 'operator') {
-    const department = req.body.department || 'General Medicine';
-    const doctor = await store.insert('doctors', {
-      name: user.name, image: user.image, department,
-      specialty: req.body.specialty || `${department} Specialist`,
-      qualifications: req.body.qualifications || 'MBBS',
-      bmdc: req.body.bmdc || 'Pending verification',
-      fee: Number(req.body.fee) || 800, rating: 4.5, reviewsCount: 0,
-      clinic: req.body.clinic || 'CareSync Partner Clinic',
-      city: req.body.city || 'Dhaka',
-      location: req.body.location || `${req.body.city || 'Dhaka'}, Bangladesh`,
-      experience: req.body.experience || '5 years',
-      about: req.body.about || `${user.name} is a ${department.toLowerCase()} specialist on CareSync. Profile pending admin verification.`,
-      verified: false, status: 'pending', userId: user.id,
-    });
-    user = await store.update('users', user.id, { doctorId: doctor.id });
-  }
+  if (role === 'operator') user = await createOperatorDoctor(user, req.body);
 
   return res.status(201).json({
-    token: signToken(user), user: publicUser(user),
+    token: await issueJwt(created.token), user: publicUser(user),
     message: role === 'operator'
       ? 'Operator account created. Your doctor profile is pending admin approval.'
       : 'Account created successfully. Welcome to CareSync!',
@@ -523,20 +712,25 @@ app.post('/api/auth/register', wrap(async (req, res) => {
 app.post('/api/auth/login', wrap(async (req, res) => {
   const { email, password } = req.body || {};
   if (!email || !password) return res.status(400).json({ message: 'Email and password are required.' });
-  const user = await store.findOne('users', { email: String(email).toLowerCase().trim() });
-  if (!user || !bcrypt.compareSync(password, user.password || '')) {
+  let signedIn;
+  try {
+    signedIn = await auth.api.signInEmail({
+      body: { email: String(email).toLowerCase().trim(), password },
+    });
+  } catch {
     return res.status(401).json({ message: 'Invalid email or password.' });
   }
+  const user = await provisionAppUser(signedIn.user);
   if (user.role === 'operator' && user.doctorId) {
     const doctor = await store.byId('doctors', user.doctorId);
     if (doctor && doctor.status === 'suspended') {
       return res.status(403).json({ message: 'Your doctor account has been suspended. Please contact CareSync support.' });
     }
   }
-  return res.json({ token: signToken(user), user: publicUser(user) });
+  return res.json({ token: await issueJwt(signedIn.token), user: publicUser(user) });
 }));
 
-app.get('/api/auth/me', auth, wrap(async (req, res) => {
+app.get('/api/auth/me', requireAuth, wrap(async (req, res) => {
   let doctor = null;
   if (req.user.role === 'operator' && req.user.doctorId) {
     doctor = await store.byId('doctors', req.user.doctorId);
@@ -548,7 +742,7 @@ app.get('/api/auth/me', auth, wrap(async (req, res) => {
 }));
 
 // Operator updates own credentials/documents (license, department, fee, clinic…).
-app.put('/api/operator/credentials', auth, requireRole('operator'), wrap(async (req, res) => {
+app.put('/api/operator/credentials', requireAuth, requireRole('operator'), wrap(async (req, res) => {
   if (!req.user.doctorId) return res.status(404).json({ message: 'Doctor profile not found for this account.' });
   const doctor = await store.byId('doctors', req.user.doctorId);
   if (!doctor) return res.status(404).json({ message: 'Doctor profile not found.' });
@@ -571,68 +765,25 @@ app.put('/api/operator/credentials', auth, requireRole('operator'), wrap(async (
   return res.json({ doctor: updated, message: 'Credentials updated successfully.' });
 }));
 
-app.put('/api/auth/profile', auth, wrap(async (req, res) => {
+app.put('/api/auth/profile', requireAuth, wrap(async (req, res) => {
   const patch = {};
   for (const field of ['name', 'bio', 'phone', 'image']) {
     if (req.body[field] !== undefined) patch[field] = req.body[field];
   }
   const user = await store.update('users', req.user.id, patch);
+  const baPatch = {};
+  for (const field of ['name', 'phone', 'image']) {
+    if (patch[field] !== undefined) baPatch[field] = patch[field];
+  }
+  if (Object.keys(baPatch).length) await baUpdateUserByEmail(user.email, baPatch);
   return res.json({ user: publicUser(user) });
 }));
 
-// Google OAuth (real server-side flow, env-gated)
+// Google sign-in runs through BetterAuth's social provider (env-gated):
+// client -> POST /api/auth/sign-in/social -> Google ->
+// GET /api/auth/callback/google -> client /auth/callback (JWT fetched there).
+// New Google users are provisioned as patients by provisionAppUser().
 app.get('/api/auth/google/status', (req, res) => res.json({ enabled: googleConfigured() }));
-
-app.get('/api/auth/google', (req, res) => {
-  if (!googleConfigured()) {
-    return res.status(501).json({ message: 'Google sign-in is not configured on this server. Set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET and GOOGLE_REDIRECT_URI.' });
-  }
-  const params = new URLSearchParams({
-    client_id: GOOGLE.clientId, redirect_uri: GOOGLE.redirectUri,
-    response_type: 'code', scope: 'openid email profile',
-    access_type: 'offline', prompt: 'select_account',
-  });
-  return res.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
-});
-
-app.get('/api/auth/google/callback', wrap(async (req, res) => {
-  if (!googleConfigured()) {
-    return res.status(501).json({ message: 'Google sign-in is not configured on this server.' });
-  }
-  const { code } = req.query;
-  if (!code) return res.redirect(`${CLIENT_URL}/auth/callback?error=missing_code`);
-  try {
-    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({
-        code, client_id: GOOGLE.clientId, client_secret: GOOGLE.clientSecret,
-        redirect_uri: GOOGLE.redirectUri, grant_type: 'authorization_code',
-      }),
-    });
-    const tokenData = await tokenRes.json();
-    if (!tokenRes.ok || !tokenData.access_token) throw new Error('token exchange failed');
-    const profileRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-      headers: { Authorization: `Bearer ${tokenData.access_token}` },
-    });
-    const profile = await profileRes.json();
-    if (!profileRes.ok || !profile.email) throw new Error('profile fetch failed');
-    const email = String(profile.email).toLowerCase();
-    let user = await store.findOne('users', { email });
-    if (!user) {
-      user = await store.insert('users', {
-        name: profile.name || email.split('@')[0], email,
-        password: bcrypt.hashSync(crypto.randomUUID(), 10), role: 'patient',
-        image: profile.picture || 'https://i.pravatar.cc/300?img=11',
-        bio: '', phone: '', doctorId: null,
-      });
-    }
-    return res.redirect(`${CLIENT_URL}/auth/callback?token=${signToken(user)}`);
-  } catch (err) {
-    console.error('Google OAuth callback failed:', err.message);
-    return res.redirect(`${CLIENT_URL}/auth/callback?error=google_auth_failed`);
-  }
-}));
 
 // ---------------------------------------------------------------- public catalogue
 app.get('/api/doctors', wrap(async (req, res) => {
@@ -740,7 +891,7 @@ app.get('/api/slots', wrap(async (req, res) => {
   return res.json({ slots: sortSlots(slots) });
 }));
 
-app.get('/api/slots/my', auth, requireRole('operator'), wrap(async (req, res) => {
+app.get('/api/slots/my', requireAuth, requireRole('operator'), wrap(async (req, res) => {
   if (!req.user.doctorId) return res.json({ slots: [] });
   const slots = (await store.find('slots', { doctorId: req.user.doctorId }))
     .filter((s) => s.date >= todayStr(0));
@@ -761,7 +912,7 @@ async function validateSlotInput(body, doctorId, excludeSlotId = null) {
   return { value: { date, startTime, endTime, fee: fee !== undefined ? Number(fee) : undefined, mode: slotMode } };
 }
 
-app.post('/api/slots', auth, requireRole('operator'), wrap(async (req, res) => {
+app.post('/api/slots', requireAuth, requireRole('operator'), wrap(async (req, res) => {
   // doctorId / doctorName / clinic are auto-injected from the JWT user's
   // linked doctor profile — never trusted from the request body.
   const doctor = req.user.doctorId ? await store.byId('doctors', req.user.doctorId) : null;
@@ -789,7 +940,7 @@ async function loadOwnSlot(req, res) {
   return slot;
 }
 
-app.put('/api/slots/:id', auth, requireRole('operator', 'admin'), wrap(async (req, res) => {
+app.put('/api/slots/:id', requireAuth, requireRole('operator', 'admin'), wrap(async (req, res) => {
   const slot = await loadOwnSlot(req, res);
   if (!slot) return undefined;
   const merged = {
@@ -803,7 +954,7 @@ app.put('/api/slots/:id', auth, requireRole('operator', 'admin'), wrap(async (re
   return res.json({ slot: updated, message: 'Slot updated successfully.' });
 }));
 
-app.delete('/api/slots/:id', auth, requireRole('operator', 'admin'), wrap(async (req, res) => {
+app.delete('/api/slots/:id', requireAuth, requireRole('operator', 'admin'), wrap(async (req, res) => {
   const slot = await loadOwnSlot(req, res);
   if (!slot) return undefined;
   await store.remove('slots', slot.id);
@@ -857,7 +1008,7 @@ async function createPaymentFor(req, appointment) {
 }
 
 // ---------------------------------------------------------------- appointments
-app.post('/api/appointments', auth, requireRole('patient'), wrap(async (req, res) => {
+app.post('/api/appointments', requireAuth, requireRole('patient'), wrap(async (req, res) => {
   const { slotId, symptoms = '' } = req.body || {};
   const patientPhone = String(req.body?.phone || req.body?.patientPhone || '').trim();
   if (!slotId) return res.status(400).json({ message: 'slotId is required.' });
@@ -892,7 +1043,7 @@ app.post('/api/appointments', auth, requireRole('patient'), wrap(async (req, res
   }
 }));
 
-app.post('/api/payments/retry', auth, requireRole('patient'), wrap(async (req, res) => {
+app.post('/api/payments/retry', requireAuth, requireRole('patient'), wrap(async (req, res) => {
   const appointment = await store.byId('appointments', req.body.appointmentId);
   if (!appointment) return res.status(404).json({ message: 'Appointment not found.' });
   if (appointment.patientId !== req.user.id) return res.status(403).json({ message: 'This appointment belongs to another patient.' });
@@ -907,7 +1058,7 @@ app.post('/api/payments/retry', auth, requireRole('patient'), wrap(async (req, r
   }
 }));
 
-app.post('/api/payments/demo/confirm', auth, requireRole('patient'), wrap(async (req, res) => {
+app.post('/api/payments/demo/confirm', requireAuth, requireRole('patient'), wrap(async (req, res) => {
   const { transactionId, outcome } = req.body || {};
   if (!['success', 'fail', 'cancel'].includes(outcome)) {
     return res.status(400).json({ message: 'Outcome must be success, fail or cancel.' });
@@ -977,20 +1128,20 @@ app.post('/api/payments/sslcommerz/success', wrap((req, res) => sslCallback(req,
 app.post('/api/payments/sslcommerz/fail', wrap((req, res) => sslCallback(req, res, 'fail')));
 app.post('/api/payments/sslcommerz/cancel', wrap((req, res) => sslCallback(req, res, 'cancel')));
 
-app.get('/api/appointments/my', auth, requireRole('patient'), wrap(async (req, res) => {
+app.get('/api/appointments/my', requireAuth, requireRole('patient'), wrap(async (req, res) => {
   const appointments = (await store.find('appointments', { patientId: req.user.id }))
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   return res.json({ appointments });
 }));
 
-app.get('/api/appointments/queue', auth, requireRole('operator'), wrap(async (req, res) => {
+app.get('/api/appointments/queue', requireAuth, requireRole('operator'), wrap(async (req, res) => {
   if (!req.user.doctorId) return res.json({ appointments: [] });
   const appointments = (await store.find('appointments', { doctorId: req.user.doctorId }))
     .sort((a, b) => `${a.date}${a.startTime}`.localeCompare(`${b.date}${b.startTime}`));
   return res.json({ appointments });
 }));
 
-app.put('/api/appointments/:id/cancel', auth, requireRole('patient'), wrap(async (req, res) => {
+app.put('/api/appointments/:id/cancel', requireAuth, requireRole('patient'), wrap(async (req, res) => {
   const appointment = await store.byId('appointments', req.params.id);
   if (!appointment) return res.status(404).json({ message: 'Appointment not found.' });
   if (appointment.patientId !== req.user.id) return res.status(403).json({ message: 'This appointment belongs to another patient.' });
@@ -1002,7 +1153,7 @@ app.put('/api/appointments/:id/cancel', auth, requireRole('patient'), wrap(async
   return res.json({ appointment: updated, message: 'Appointment cancelled and slot released.' });
 }));
 
-app.put('/api/appointments/:id/status', auth, requireRole('operator'), wrap(async (req, res) => {
+app.put('/api/appointments/:id/status', requireAuth, requireRole('operator'), wrap(async (req, res) => {
   const appointment = await store.byId('appointments', req.params.id);
   if (!appointment) return res.status(404).json({ message: 'Appointment not found.' });
   if (appointment.doctorId !== req.user.doctorId) return res.status(403).json({ message: 'This appointment belongs to another doctor.' });
@@ -1023,7 +1174,7 @@ app.put('/api/appointments/:id/status', auth, requireRole('operator'), wrap(asyn
   return res.json({ appointment: updated, message: 'Appointment updated successfully.' });
 }));
 
-app.get('/api/payments/my', auth, requireRole('patient'), wrap(async (req, res) => {
+app.get('/api/payments/my', requireAuth, requireRole('patient'), wrap(async (req, res) => {
   const payments = (await store.find('payments', { patientId: req.user.id }))
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
     .map(publicPayment);
@@ -1031,7 +1182,7 @@ app.get('/api/payments/my', auth, requireRole('patient'), wrap(async (req, res) 
 }));
 
 // ---------------------------------------------------------------- wishlist
-app.get('/api/wishlist', auth, requireRole('patient'), wrap(async (req, res) => {
+app.get('/api/wishlist', requireAuth, requireRole('patient'), wrap(async (req, res) => {
   const entries = await store.find('wishlist', { patientId: req.user.id });
   const doctorIds = entries.map((e) => e.doctorId);
   const doctors = [];
@@ -1042,7 +1193,7 @@ app.get('/api/wishlist', auth, requireRole('patient'), wrap(async (req, res) => 
   return res.json({ doctorIds, doctors });
 }));
 
-app.post('/api/wishlist/:doctorId', auth, requireRole('patient'), wrap(async (req, res) => {
+app.post('/api/wishlist/:doctorId', requireAuth, requireRole('patient'), wrap(async (req, res) => {
   const doctor = await store.byId('doctors', req.params.doctorId);
   if (!doctor || doctor.status !== 'approved') return res.status(404).json({ message: 'Doctor not found.' });
   const existing = (await store.find('wishlist', { patientId: req.user.id }))
@@ -1057,7 +1208,7 @@ app.post('/api/wishlist/:doctorId', auth, requireRole('patient'), wrap(async (re
 }));
 
 // ---------------------------------------------------------------- analytics (Challenge 1)
-app.get('/api/analytics/operator', auth, requireRole('operator'), wrap(async (req, res) => {
+app.get('/api/analytics/operator', requireAuth, requireRole('operator'), wrap(async (req, res) => {
   const doctorId = req.user.doctorId;
   if (!doctorId) {
     return res.json({ totalAppointments: 0, revenue: 0, avgRating: 0, completedCount: 0, monthlyVolume: lastMonths(6), statusBreakdown: [] });
@@ -1141,7 +1292,7 @@ app.get('/api/analytics/operator', auth, requireRole('operator'), wrap(async (re
 }));
 
 // ---------------------------------------------------------------- admin
-app.get('/api/admin/overview', auth, requireRole('admin'), wrap(async (req, res) => {
+app.get('/api/admin/overview', requireAuth, requireRole('admin'), wrap(async (req, res) => {
   const months = lastMonths(6);
   const startMonth = months[0].month;
   let totalRevenue; let topSpecialties;
@@ -1195,14 +1346,14 @@ app.get('/api/admin/overview', auth, requireRole('admin'), wrap(async (req, res)
   });
 }));
 
-app.get('/api/admin/doctors', auth, requireRole('admin'), wrap(async (req, res) => {
+app.get('/api/admin/doctors', requireAuth, requireRole('admin'), wrap(async (req, res) => {
   const status = req.query.status || 'all';
   let doctors = await store.all('doctors');
   if (status !== 'all') doctors = doctors.filter((d) => d.status === status);
   return res.json({ doctors });
 }));
 
-app.put('/api/admin/doctors/:id/verify', auth, requireRole('admin'), wrap(async (req, res) => {
+app.put('/api/admin/doctors/:id/verify', requireAuth, requireRole('admin'), wrap(async (req, res) => {
   const doctor = await store.byId('doctors', req.params.id);
   if (!doctor) return res.status(404).json({ message: 'Doctor not found.' });
   const { action } = req.body || {};
@@ -1218,33 +1369,34 @@ app.put('/api/admin/doctors/:id/verify', auth, requireRole('admin'), wrap(async 
   return res.json({ doctor: updated, message: `Doctor ${action} successful.` });
 }));
 
-app.get('/api/admin/users', auth, requireRole('admin'), wrap(async (req, res) => {
+app.get('/api/admin/users', requireAuth, requireRole('admin'), wrap(async (req, res) => {
   const users = (await store.all('users')).map(publicUser);
   return res.json({ users });
 }));
 
-app.put('/api/admin/users/:id/role', auth, requireRole('admin'), wrap(async (req, res) => {
+app.put('/api/admin/users/:id/role', requireAuth, requireRole('admin'), wrap(async (req, res) => {
   const { role } = req.body || {};
   if (!['admin', 'operator', 'patient'].includes(role)) return res.status(400).json({ message: 'Role must be admin, operator or patient.' });
   const user = await store.byId('users', req.params.id);
   if (!user) return res.status(404).json({ message: 'User not found.' });
   const updated = await store.update('users', user.id, { role });
+  await baUpdateUserByEmail(user.email, { role });
   return res.json({ user: publicUser(updated), message: 'User role updated.' });
 }));
 
-app.get('/api/admin/transactions', auth, requireRole('admin'), wrap(async (req, res) => {
+app.get('/api/admin/transactions', requireAuth, requireRole('admin'), wrap(async (req, res) => {
   const payments = (await store.all('payments'))
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).map(publicPayment);
   return res.json({ payments });
 }));
 
-app.get('/api/admin/appointments', auth, requireRole('admin'), wrap(async (req, res) => {
+app.get('/api/admin/appointments', requireAuth, requireRole('admin'), wrap(async (req, res) => {
   const appointments = (await store.all('appointments'))
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   return res.json({ appointments });
 }));
 
-app.post('/api/admin/departments', auth, requireRole('admin'), wrap(async (req, res) => {
+app.post('/api/admin/departments', requireAuth, requireRole('admin'), wrap(async (req, res) => {
   const { name, description = '', icon = 'Stethoscope' } = req.body || {};
   if (!name) return res.status(400).json({ message: 'Department name is required.' });
   const existing = (await store.all('departments')).find((d) => d.name.toLowerCase() === String(name).toLowerCase());
@@ -1253,13 +1405,13 @@ app.post('/api/admin/departments', auth, requireRole('admin'), wrap(async (req, 
   return res.status(201).json({ department: { ...department, doctorCount: 0 }, message: 'Department created.' });
 }));
 
-app.delete('/api/admin/departments/:id', auth, requireRole('admin'), wrap(async (req, res) => {
+app.delete('/api/admin/departments/:id', requireAuth, requireRole('admin'), wrap(async (req, res) => {
   const removed = await store.remove('departments', req.params.id);
   if (!removed) return res.status(404).json({ message: 'Department not found.' });
   return res.json({ message: 'Department deleted.' });
 }));
 
-app.get('/api/admin/tickets', auth, requireRole('admin'), wrap(async (req, res) => {
+app.get('/api/admin/tickets', requireAuth, requireRole('admin'), wrap(async (req, res) => {
   const tickets = (await store.all('tickets'))
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   return res.json({ tickets });

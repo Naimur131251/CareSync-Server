@@ -47,24 +47,30 @@ auto-seeds on first run if it is empty.
 |----------|---------|---------|
 | `PORT` | Server port | `5000` |
 | `CLIENT_URL` | Frontend origin (CORS + payment/OAuth redirects) | `http://localhost:3000` |
-| `JWT_SECRET` | JWT signing secret | demo fallback (set in production!) |
+| `BETTER_AUTH_SECRET` | BetterAuth secret (sessions + JWT signing keys) | demo fallback (set in production!) |
+| `BETTER_AUTH_URL` | This server's own public URL (BetterAuth base URL) | `http://localhost:5000` |
 | `MONGODB_URI` | MongoDB connection string; empty = demo mode. DB name falls back to `caresync_db` | — |
 | `SSLCOMMERZ_STORE_ID` / `SSLCOMMERZ_STORE_PASSWORD` | SSLCommerz store credentials; empty = demo payment | — |
 | `SSLCOMMERZ_IS_LIVE` | `true` for live gateway, otherwise sandbox | `false` |
 | `GEMINI_API_KEY` | Gemini API key for AI triage; empty = keyword fallback | — |
 | `GEMINI_MODEL` | Gemini model name | `gemini-2.0-flash` |
-| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URI` | Google OAuth; empty = Google sign-in disabled | — |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Google sign-in via BetterAuth; empty = disabled. Redirect URI: `<BETTER_AUTH_URL>/api/auth/callback/google` | — |
 
 Never commit real secrets — `.env` is git-ignored, only `.env.example` is tracked.
 
 ## Features
 
-- **Auth:** JWT email + password (bcryptjs hashing), roles `admin` / `operator`
-  / `patient`, server-side password policy (min 6, ≥1 uppercase, ≥1 lowercase, ≥1 special character),
-  role middleware (401 unauthenticated, 403 wrong role). Operator registration
-  auto-creates a `pending` doctor profile for admin verification. Suspended
-  doctors cannot log in. Optional **Google OAuth** server-side flow
-  (`/api/auth/google/status`, `/api/auth/google`, `/api/auth/google/callback`).
+- **Auth: BetterAuth** (email + password, mounted at `/api/auth/*`) with the
+  **JWT plugin** issuing bearer JWTs and the bearer plugin for sessions.
+  Roles `admin` / `operator` / `patient` (public sign-up can never self-assign
+  admin; Google sign-in = patient), server-side password policy (min 6,
+  ≥1 uppercase, ≥1 lowercase, ≥1 special character), Express role middleware
+  verifying the BetterAuth JWT (401 unauthenticated, 403 wrong role).
+  Operator registration auto-creates a `pending` doctor profile for admin
+  verification. Suspended doctors cannot log in. Optional **Google sign-in**
+  via BetterAuth's social provider (env-gated). Demo mode uses BetterAuth's
+  memory adapter; MongoDB mode uses its MongoDB adapter — the 3 seeded test
+  accounts are provisioned into BetterAuth at boot in both modes.
 - **Doctors catalogue:** compound search/filter/sort/pagination, featured
   doctors, doctor profile with upcoming slots and reviews, departments with
   live doctor counts, clinics, testimonials, platform stats.
@@ -100,7 +106,8 @@ Never commit real secrets — `.env` is git-ignored, only `.env.example` is trac
 2. **Double-booking prevention** — `POST /api/appointments` rejects with 409
    when the slot is already booked or an active (Pending/Confirmed/In-Progress)
    appointment exists for the same doctor + date + start time.
-3. **Role-based access** — JWT auth plus `admin` / `operator` / `patient`
+3. **Role-based access** — BetterAuth JWT-plugin tokens verified by Express
+   middleware plus `admin` / `operator` / `patient`
    middleware protects appointments, slot writes, admin and analytics routes;
    operators only ever see/manage their own doctor's data.
 4. **Compound filtering + pagination** — `GET /api/doctors` combines search,
@@ -111,6 +118,6 @@ Never commit real secrets — `.env` is git-ignored, only `.env.example` is trac
 
 - Node.js (ESM) + Express 4 — single `index.js` file, no TypeScript
 - MongoDB native driver (demo mode: in-memory seeded data layer)
-- jsonwebtoken + bcryptjs for auth
+- BetterAuth (email/password + Google social provider) with JWT + bearer plugins
 - SSLCommerz payment gateway, Google OAuth 2.0, Google Gemini API
 - dotenv + cors
