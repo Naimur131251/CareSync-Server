@@ -1275,3 +1275,112 @@ app.post('/api/contact', wrap(async (req, res) => {
   });
   return res.status(201).json({ ticket, message: 'Thank you! Your message has been received. We will reply soon.' });
 }));
+
+// ---------------------------------------------------------------- AI symptom triage
+const DISCLAIMER = 'CareSync AI provides general guidance only and does not replace professional medical advice, diagnosis or treatment. Always consult a qualified doctor for your condition.';
+
+const TRIAGE_RULES = [
+  { department: 'Cardiology', keywords: ['chest', 'heart', 'breath', 'palpitation', 'blood pressure', 'bp ', 'বুক ব্যথা', 'বুকে ব্যথা', 'বুক ধড়ফড়', 'শ্বাসকষ্ট', 'হার্ট', 'রক্তচাপ'], emergency: true },
+  { department: 'Neurology', keywords: ['headache', 'migraine', 'seizure', 'numb', 'dizziness', 'memory', 'nerve', 'মাথা ব্যথা', 'মাথাব্যথা', 'মাইগ্রেন', 'মাথা ঘোরা', 'খিঁচুনি', 'অবশ'] },
+  { department: 'Pediatrics', keywords: ['child', 'baby', 'kid', 'infant', 'toddler', 'my son', 'my daughter', 'বাচ্চা', 'শিশু', 'আমার ছেলে', 'আমার মেয়ে', 'নবজাতক'] },
+  { department: 'Dermatology', keywords: ['skin', 'rash', 'acne', 'itch', 'eczema', 'hair fall', 'চুলকানি', 'র‍্যাশ', 'ব্রণ', 'চামড়া', 'ত্বক', 'চুল পড়া'] },
+  { department: 'Orthopedics', keywords: ['bone', 'joint', 'knee', 'back pain', 'fracture', 'shoulder', 'neck pain', 'হাঁটু ব্যথা', 'কোমর ব্যথা', 'পিঠ ব্যথা', 'ঘাড় ব্যথা', 'হাড়', 'জয়েন্ট', 'ভাঙা'] },
+  { department: 'Ophthalmology', keywords: ['eye', 'vision', 'blurry', 'cataract', 'চোখ', 'দৃষ্টি', 'ঝাপসা'] },
+  { department: 'Dentistry', keywords: ['tooth', 'dental', 'gum', 'teeth', 'দাঁত ব্যথা', 'দাঁত', 'মাড়ি'] },
+  { department: 'Gastroenterology', keywords: ['stomach', 'gastric', 'acidity', 'digestion', 'liver', 'abdomen', 'পেট ব্যথা', 'পেটে ব্যথা', 'গ্যাস্ট্রিক', 'অ্যাসিডিটি', 'বমি', 'ডায়রিয়া', 'লিভার'] },
+  { department: 'Gynecology', keywords: ['pregnan', 'period', 'menstrual', 'gyne', 'fertility', 'গর্ভবতী', 'গর্ভাবস্থা', 'মাসিক', 'পিরিয়ড'] },
+  { department: 'General Medicine', keywords: ['fever', 'cough', 'cold', 'flu', 'weak', 'tired', 'জ্বর', 'কাশি', 'সর্দি', 'শরীর ব্যথা', 'দুর্বল', 'ঠান্ডা লাগা'] },
+];
+
+const DEPARTMENT_BN = {
+  Cardiology: 'কার্ডিওলজি (হৃদরোগ)', Neurology: 'নিউরোলজি (স্নায়ু/মস্তিষ্ক)', Pediatrics: 'পেডিয়াট্রিকস (শিশু)',
+  Dermatology: 'ডার্মাটোলজি (চর্ম)', Orthopedics: 'অর্থোপেডিকস (হাড়/জয়েন্ট)', Ophthalmology: 'অফথালমোলজি (চোখ)',
+  Dentistry: 'ডেন্টিস্ট্রি (দাঁত)', Gastroenterology: 'গ্যাস্ট্রোএন্টারোলজি (পেট/লিভার)',
+  Gynecology: 'গাইনোকোলজি (স্ত্রীরোগ)', 'General Medicine': 'জেনারেল মেডিসিন (সাধারণ চিকিৎসা)',
+};
+const DISCLAIMER_BN = 'CareSync AI শুধু সাধারণ ধারণা দেয় — এটি পেশাদার চিকিৎসা পরামর্শ, রোগ নির্ণয় বা চিকিৎসার বিকল্প নয়। আপনার অবস্থার জন্য অবশ্যই একজন যোগ্য ডাক্তারের পরামর্শ নিন।';
+const isBangla = (text) => /[\u0980-\u09FF]/.test(String(text || ''));
+
+function triageFallback(message) {
+  const text = ` ${String(message).toLowerCase()} `;
+  const rule = TRIAGE_RULES.find((r) => r.keywords.some((k) => text.includes(k)));
+  const department = rule ? rule.department : 'General Medicine';
+  if (isBangla(message)) {
+    const emergency = rule?.emergency
+      ? '⚠️ বুক ব্যথা বা শ্বাসকষ্ট জরুরি অবস্থা হতে পারে। ব্যথা বেশি হলে, হাত/চোয়ালে ছড়ালে বা মাথা ঘুরলে দেরি না করে 999 নম্বরে কল করুন অথবা কাছের হাসপাতালের জরুরি বিভাগে যান — অনলাইন অ্যাপয়েন্টমেন্টের জন্য অপেক্ষা করবেন না। '
+      : '';
+    const reply = `আপনার কষ্টের কথা শুনে খারাপ লাগছে — উপসর্গগুলো জানানোর জন্য ধন্যবাদ। ${emergency}আপনার বর্ণনা অনুযায়ী ${DEPARTMENT_BN[department] || department} বিভাগের একজন বিশেষজ্ঞ ডাক্তার দেখানোই ঠিক হবে। এর মধ্যে পর্যাপ্ত বিশ্রাম নিন, পানি পান করুন, নিজে নিজে অ্যান্টিবায়োটিক বা শক্তিশালী ব্যথার ওষুধ খাবেন না, আর উপসর্গ কবে থেকে শুরু হয়েছে ও কিসে বাড়ে/কমে তা নোট করে রাখুন — এতে ডাক্তারের সুবিধা হবে। নিচে ${department} বিভাগের প্রস্তাবিত ডাক্তারদের তালিকা দিলাম; সবচেয়ে কাছের খালি স্লটটি বুক করতে পারেন। উপসর্গ হঠাৎ বেড়ে গেলে দ্রুত সরাসরি জরুরি চিকিৎসা নিন।`;
+    return { reply, department };
+  }
+  const emergency = rule?.emergency
+    ? '⚠️ Chest pain or breathing difficulty can be a medical emergency. If the pain is severe, spreading to your arm/jaw, or you feel faint, please call 999 or go to the nearest hospital emergency department immediately — do not wait for an online appointment. '
+    : '';
+  const reply = `I'm sorry you're feeling unwell — thank you for describing your symptoms. ${emergency}Based on what you shared, a ${department} specialist would be the right doctor to examine you properly. In the meantime, rest well, stay hydrated, avoid self-medicating with antibiotics or strong painkillers, and note when the symptoms started and anything that makes them better or worse — that helps the doctor a lot. I've listed recommended ${department} doctors below; you can book the earliest available slot. If symptoms suddenly worsen, seek in-person emergency care right away.`;
+  return { reply, department };
+}
+
+async function geminiChat(message) {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) return null;
+  const model = process.env.GEMINI_MODEL || 'gemini-2.0-flash';
+  const deptNames = DEPARTMENTS.map(([name]) => name).join(', ');
+  const prompt = `You are CareSync AI, a friendly medical triage assistant for a Bangladesh doctor-booking platform. A patient says: "${message}". Respond with ONLY a JSON object: {"reply": "...", "department": "..."}. IMPORTANT: reply in the same language the patient used — if the patient wrote in Bangla (বাংলা), the whole reply must be in Bangla; if English, reply in English; if Banglish, reply in Bangla. The reply must be empathetic, give safe general triage guidance (no definitive diagnosis, no specific prescription), recommend seeing a doctor, include a short safety disclaimer in the same language, and include an emergency warning if symptoms sound urgent (e.g. chest pain, breathing difficulty). Department must be exactly one of: ${deptNames}.`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          contents: [{ parts: [{ text: prompt }] }],
+          generationConfig: { responseMimeType: 'application/json' },
+        }),
+      },
+    );
+    if (!response.ok) return null;
+    const data = await response.json();
+    const text = data?.candidates?.[0]?.content?.parts?.map((p) => p.text).join('') || '';
+    const parsed = JSON.parse(text.replace(/```json|```/g, '').trim());
+    const validDepts = DEPARTMENTS.map(([name]) => name);
+    if (!parsed.reply || !validDepts.includes(parsed.department)) return null;
+    return { reply: String(parsed.reply), department: parsed.department };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+app.post('/api/ai/chat', wrap(async (req, res) => {
+  const { message } = req.body || {};
+  if (!message || !String(message).trim()) return res.status(400).json({ message: 'Please describe your symptoms in the message field.' });
+  let result = await geminiChat(String(message));
+  let aiMode = 'gemini';
+  if (!result) { result = triageFallback(message); aiMode = 'fallback'; }
+  const doctors = (await store.find('doctors', { status: 'approved', department: result.department }))
+    .sort((a, b) => b.rating - a.rating).slice(0, 3);
+  return res.json({
+    reply: result.reply, department: result.department, doctors,
+    disclaimer: isBangla(message) ? DISCLAIMER_BN : DISCLAIMER, mode: aiMode,
+  });
+}));
+
+// ---------------------------------------------------------------- errors / boot
+app.use((req, res) => res.status(404).json({ message: `Route not found: ${req.method} ${req.originalUrl}` }));
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  console.error(err);
+  res.status(500).json({ message: 'Something went wrong on the server. Please try again.' });
+});
+
+initData()
+  .then(() => {
+    app.listen(PORT, () => console.log(`CareSync API running on port ${PORT} (mode: ${mode})`));
+  })
+  .catch((err) => {
+    console.error('Failed to start CareSync API:', err);
+    process.exit(1);
+  });

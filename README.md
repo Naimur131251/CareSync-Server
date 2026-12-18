@@ -1,0 +1,116 @@
+# CareSync — Server
+
+CareSync is a doctor appointment booking platform for Bangladesh: patients search
+verified doctors by department, location and fee, book time slots, pay online,
+and get AI symptom triage that recommends the right department. Doctors
+(operators) manage their own slots, patient queue, prescriptions and analytics,
+while admins verify doctors and monitor platform revenue.
+
+This repository is the **backend API**: a single-file Express server
+(`index.js`, ESM) with MongoDB (native driver). It also runs fully in **demo
+mode** with zero configuration on in-memory seeded data.
+
+- **Live API:** `REPLACE_WITH_LIVE_SERVER_URL` (e.g. https://caresync-server.onrender.com)
+- **Live client:** `REPLACE_WITH_LIVE_CLIENT_URL` (e.g. https://caresync.vercel.app)
+- **Health check:** `GET /api/health` → `{ ok: true, service: "CareSync API", mode: "demo" | "mongodb" }`
+
+## Test credentials (seeded)
+
+| Role     | Email                 | Password    |
+|----------|-----------------------|-------------|
+| Admin    | admin@caresync.com    | Admin@123    |
+| Operator | doctor@caresync.com   | Doctor@123   |
+| Patient  | patient@caresync.com  | Patient@123  |
+
+The operator account is linked to the first seeded approved doctor
+(Dr. Ariful Islam, Cardiology) and has sample appointments/payments so the
+analytics dashboard is non-empty. Three seeded doctors are `pending` for the
+admin verification demo.
+
+## Local setup
+
+```bash
+cd server
+npm install
+npm run dev        # or: npm start
+```
+
+With no `.env`, the API starts on port 5000 in demo mode (in-memory seeded
+data: 20 doctors, 10 departments, 6 clinics, slots for the next 7 days,
+sample appointments/payments/reviews). To use MongoDB and the real
+integrations, copy `.env.example` to `.env` and fill in values — the database
+auto-seeds on first run if it is empty.
+
+## Environment variables
+
+| Variable | Purpose | Default |
+|----------|---------|---------|
+| `PORT` | Server port | `5000` |
+| `CLIENT_URL` | Frontend origin (CORS + payment/OAuth redirects) | `http://localhost:3000` |
+| `JWT_SECRET` | JWT signing secret | demo fallback (set in production!) |
+| `MONGODB_URI` | MongoDB connection string; empty = demo mode. DB name falls back to `caresync_db` | — |
+| `SSLCOMMERZ_STORE_ID` / `SSLCOMMERZ_STORE_PASSWORD` | SSLCommerz store credentials; empty = demo payment | — |
+| `SSLCOMMERZ_IS_LIVE` | `true` for live gateway, otherwise sandbox | `false` |
+| `GEMINI_API_KEY` | Gemini API key for AI triage; empty = keyword fallback | — |
+| `GEMINI_MODEL` | Gemini model name | `gemini-2.0-flash` |
+| `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_REDIRECT_URI` | Google OAuth; empty = Google sign-in disabled | — |
+
+Never commit real secrets — `.env` is git-ignored, only `.env.example` is tracked.
+
+## Features
+
+- **Auth:** JWT email + password (bcryptjs hashing), roles `admin` / `operator`
+  / `patient`, server-side password policy (min 6, ≥1 uppercase, ≥1 lowercase, ≥1 special character),
+  role middleware (401 unauthenticated, 403 wrong role). Operator registration
+  auto-creates a `pending` doctor profile for admin verification. Suspended
+  doctors cannot log in. Optional **Google OAuth** server-side flow
+  (`/api/auth/google/status`, `/api/auth/google`, `/api/auth/google/callback`).
+- **Doctors catalogue:** compound search/filter/sort/pagination, featured
+  doctors, doctor profile with upcoming slots and reviews, departments with
+  live doctor counts, clinics, testimonials, platform stats.
+- **Slots:** operators create/edit/delete their own slots (doctor identity is
+  injected from the JWT, never from the request body); overlapping slots are
+  rejected; booked slots cannot be edited or deleted.
+- **Appointments & payments:** booking reserves the slot and starts payment —
+  **SSLCommerz** sandbox/live when configured (init + success/fail/cancel
+  callbacks with server-side validation), otherwise a built-in demo payment.
+  Payment retry, patient cancellation (slot released), operator status flow
+  Pending → Confirmed → In-Progress → Completed with prescription/notes/
+  attendance.
+- **Wishlist:** patients save/remove favourite doctors.
+- **Analytics:** operator revenue, monthly volume, status breakdown, average
+  rating; admin overview with platform revenue, top specialties and monthly
+  trend.
+- **Admin:** doctor verification (approve/reject/suspend/reactivate/toggle
+  verified), user role management, transactions, appointments, department
+  CRUD, support tickets from the public contact form.
+- **AI symptom triage:** `POST /api/ai/chat` uses Gemini when
+  `GEMINI_API_KEY` is set and falls back to a built-in keyword triage
+  (chest/heart → Cardiology, headache → Neurology, child → Pediatrics, skin →
+  Dermatology, bone/joint → Orthopedics, eye → Ophthalmology, tooth →
+  Dentistry, stomach → Gastroenterology, otherwise General Medicine), always
+  returning recommended doctors and a medical disclaimer.
+
+## Challenges
+
+1. **Aggregation analytics** — `GET /api/analytics/operator` (and admin
+   overview) use real MongoDB aggregation pipelines (`$match` / `$group` /
+   `$project`) for revenue, monthly volume and status breakdown; demo mode
+   computes the equivalent in memory.
+2. **Double-booking prevention** — `POST /api/appointments` rejects with 409
+   when the slot is already booked or an active (Pending/Confirmed/In-Progress)
+   appointment exists for the same doctor + date + start time.
+3. **Role-based access** — JWT auth plus `admin` / `operator` / `patient`
+   middleware protects appointments, slot writes, admin and analytics routes;
+   operators only ever see/manage their own doctor's data.
+4. **Compound filtering + pagination** — `GET /api/doctors` combines search,
+   department, location, fee range, sorting and pagination (Mongo path uses
+   `.skip()` / `.limit()`; demo path slices equivalently).
+
+## Tech stack
+
+- Node.js (ESM) + Express 4 — single `index.js` file, no TypeScript
+- MongoDB native driver (demo mode: in-memory seeded data layer)
+- jsonwebtoken + bcryptjs for auth
+- SSLCommerz payment gateway, Google OAuth 2.0, Google Gemini API
+- dotenv + cors
