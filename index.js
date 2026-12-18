@@ -33,6 +33,23 @@ const SSL = {
 };
 const sslConfigured = () => Boolean(SSL.storeId && SSL.storePassword);
 const sslBase = () => (SSL.isLive ? 'https://securepay.sslcommerz.com' : 'https://sandbox.sslcommerz.com');
+// Stripe Checkout (test mode). SSLCommerz stays wired for later; provider
+// selection: PAYMENT_PROVIDER override, else Stripe key > SSLCommerz > demo.
+const STRIPE = {
+  secretKey: process.env.STRIPE_SECRET_KEY || '',
+  webhookSecret: process.env.STRIPE_WEBHOOK_SECRET || '',
+  apiBase: (process.env.STRIPE_API_BASE || 'https://api.stripe.com').replace(/\/$/, ''),
+};
+const stripeConfigured = () => Boolean(STRIPE.secretKey);
+function paymentProvider() {
+  const forced = String(process.env.PAYMENT_PROVIDER || '').toLowerCase().trim();
+  if (forced === 'stripe' && stripeConfigured()) return 'stripe';
+  if (forced === 'sslcommerz' && sslConfigured()) return 'sslcommerz';
+  if (forced === 'demo') return 'demo';
+  if (stripeConfigured()) return 'stripe';
+  if (sslConfigured()) return 'sslcommerz';
+  return 'demo';
+}
 const googleConfigured = () => Boolean(GOOGLE.clientId && GOOGLE.clientSecret);
 
 // ---------------------------------------------------------------- helpers
@@ -574,6 +591,28 @@ app.all('/api/auth/*', (req, res, next) => {
   if (!auth) return res.status(503).json({ message: 'Auth service is starting. Please try again.' });
   return toNodeHandler(auth)(req, res);
 });
+// Stripe webhook needs the raw body for signature verification, so it is
+// mounted before the JSON parser (BetterAuth mount above is unaffected).
+app.post('/api/payments/stripe/webhook', express.raw({ type: 'application/json' }), wrap(async (req, res) => {
+  if (!STRIPE.webhookSecret) return res.status(501).json({ message: 'Stripe webhook is not configured.' });
+  const signature = req.get('stripe-signature') || '';
+  const parts = Object.fromEntries(signature.split(',').map((kv) => kv.split('=').map((x) => x.trim())));
+  const payload = Buffer.isBuffer(req.body) ? req.body : Buffer.from(JSON.stringify(req.body || {}));
+  const expected = crypto.createHmac('sha256', STRIPE.webhookSecret)
+    .update(`${parts.t}.${payload.toString('utf8')}`).digest('hex');
+  const given = Buffer.from(parts.v1 || '');
+  const wanted = Buffer.from(expected);
+  if (!parts.t || given.length !== wanted.length || !crypto.timingSafeEqual(given, wanted)) {
+    return res.status(400).json({ message: 'Invalid Stripe webhook signature.' });
+  }
+  let event;
+  try { event = JSON.parse(payload.toString('utf8')); } catch { return res.status(400).json({ message: 'Invalid webhook payload.' }); }
+  if (event.type === 'checkout.session.completed') {
+    const session = event.data?.object || {};
+    if (session.payment_status === 'paid') await markStripeSessionPaid(session).catch(() => null);
+  }
+  return res.json({ received: true });
+}));
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true }));
 
@@ -664,7 +703,7 @@ const validPassword = (pw) => typeof pw === 'string' && pw.length >= 6 && /[A-Z]
 const PASSWORD_MESSAGE = 'Password must be at least 6 characters with at least 1 uppercase letter, 1 lowercase letter and 1 special character (e.g. @, #, !).';
 
 // ---------------------------------------------------------------- health / auth routes
-app.get('/api/health', (req, res) => res.json({ ok: true, service: 'CareSync API', mode, auth: 'better-auth' }));
+app.get('/api/health', (req, res) => res.json({ ok: true, service: 'CareSync API', mode, auth: 'better-auth', paymentProvider: paymentProvider() }));
 
 app.post('/api/auth/register', wrap(async (req, res) => {
   const { name, email, password, role = 'patient', image } = req.body || {};
@@ -962,12 +1001,71 @@ app.delete('/api/slots/:id', requireAuth, requireRole('operator', 'admin'), wrap
 }));
 
 // ---------------------------------------------------------------- payments init
+async function stripeApi(pathname, options = {}) {
+  const response = await fetch(`${STRIPE.apiBase}${pathname}`, {
+    ...options,
+    headers: { Authorization: `Bearer ${STRIPE.secretKey}`, ...(options.headers || {}) },
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data?.error?.message || `Stripe request failed (${response.status}).`);
+  return data;
+}
+
+// Idempotent: safe from the verify endpoint, the webhook, and repeats.
+async function markStripeSessionPaid(session) {
+  const meta = session.metadata || {};
+  let payment = meta.transactionId ? await store.findOne('payments', { transactionId: meta.transactionId }) : null;
+  if (!payment && session.id) payment = await store.findOne('payments', { stripeSessionId: session.id });
+  if (!payment) return null;
+  if (meta.appointmentId && String(meta.appointmentId) !== String(payment.appointmentId)) return null;
+  if (session.currency && String(session.currency).toLowerCase() !== 'bdt') return null;
+  if (Number(session.amount_total) !== Math.round(Number(payment.amount) * 100)) return null;
+  const appointment = await store.byId('appointments', payment.appointmentId);
+  if (!appointment) return null;
+  if (payment.status === 'Paid') return { appointment, payment };
+  const updatedPayment = await store.update('payments', payment.id, {
+    status: 'Paid', provider: 'stripe', method: 'Stripe',
+    stripeSessionId: session.id || payment.stripeSessionId || '',
+    stripePaymentIntentId: typeof session.payment_intent === 'string' ? session.payment_intent : (session.payment_intent?.id || ''),
+  });
+  const updatedAppointment = await store.update('appointments', appointment.id, {
+    status: 'Confirmed', paymentStatus: 'Paid', transactionId: payment.transactionId,
+  });
+  return { appointment: updatedAppointment, payment: updatedPayment };
+}
+
 async function initPayment(req, appointment, payment) {
-  if (!sslConfigured()) {
+  const provider = paymentProvider();
+  if (provider === 'demo') {
     return {
       paymentUrl: `${CLIENT_URL}/payment/demo?txn=${payment.transactionId}&appointment=${appointment.id}`,
       mode: 'demo',
     };
+  }
+  if (provider === 'stripe') {
+    const form = new URLSearchParams({
+      mode: 'payment',
+      success_url: `${CLIENT_URL}/payment/success?session_id={CHECKOUT_SESSION_ID}&appointmentId=${appointment.id}&txn=${payment.transactionId}`,
+      cancel_url: `${CLIENT_URL}/payment/cancel?appointmentId=${appointment.id}&txn=${payment.transactionId}`,
+      customer_email: appointment.patientEmail,
+      client_reference_id: payment.transactionId,
+      'line_items[0][quantity]': '1',
+      'line_items[0][price_data][currency]': 'bdt',
+      'line_items[0][price_data][unit_amount]': String(Math.round(Number(payment.amount) * 100)),
+      'line_items[0][price_data][product_data][name]': `Doctor consultation with ${appointment.doctorName}`,
+      'line_items[0][price_data][product_data][description]': `${appointment.department} - ${appointment.date} ${appointment.startTime}`,
+      'metadata[appointmentId]': String(appointment.id),
+      'metadata[transactionId]': payment.transactionId,
+      'metadata[patientId]': String(appointment.patientId),
+    });
+    const session = await stripeApi('/v1/checkout/sessions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: form,
+    });
+    if (!session.url) throw new Error('Stripe Checkout session creation failed.');
+    await store.update('payments', payment.id, { provider: 'stripe', method: 'Stripe', stripeSessionId: session.id });
+    return { paymentUrl: session.url, mode: 'stripe' };
   }
   const base = process.env.SERVER_URL || `${req.protocol}://${req.get('host')}`;
   const form = new URLSearchParams({
@@ -1000,7 +1098,8 @@ async function createPaymentFor(req, appointment) {
     patientId: appointment.patientId, patientName: appointment.patientName,
     doctorName: appointment.doctorName, doctorId: appointment.doctorId,
     amount: appointment.fee, status: 'Unpaid',
-    method: sslConfigured() ? 'SSLCommerz' : 'Demo', createdAt: new Date().toISOString(),
+    method: { stripe: 'Stripe', sslcommerz: 'SSLCommerz', demo: 'Demo' }[paymentProvider()],
+    provider: paymentProvider(), createdAt: new Date().toISOString(),
   });
   const updatedAppointment = await store.update('appointments', appointment.id, { transactionId: payment.transactionId });
   const { paymentUrl, mode: payMode } = await initPayment(req, updatedAppointment, payment);
@@ -1088,6 +1187,28 @@ app.post('/api/payments/demo/confirm', requireAuth, requireRole('patient'), wrap
     message = 'Payment cancelled. Your slot is still reserved — you can pay later from My Appointments.';
   }
   return res.json({ appointment: updatedAppointment, payment: publicPayment(updatedPayment), message });
+}));
+
+// Stripe: client success page calls this; server re-checks with Stripe
+// before confirming, so a forged success URL cannot mark anything paid.
+app.post('/api/payments/stripe/verify', requireAuth, requireRole('patient'), wrap(async (req, res) => {
+  if (!stripeConfigured()) return res.status(501).json({ message: 'Stripe is not configured.' });
+  const sessionId = String(req.body?.sessionId || req.body?.session_id || '').trim();
+  if (!sessionId) return res.status(400).json({ message: 'sessionId is required.' });
+  const session = await stripeApi(`/v1/checkout/sessions/${encodeURIComponent(sessionId)}`);
+  const meta = session.metadata || {};
+  const payment = meta.transactionId ? await store.findOne('payments', { transactionId: meta.transactionId }) : null;
+  if (!payment) return res.status(404).json({ message: 'Payment not found for this Stripe session.' });
+  if (payment.patientId !== req.user.id) return res.status(403).json({ message: 'This payment belongs to another patient.' });
+  if (session.payment_status !== 'paid') {
+    return res.status(409).json({ message: 'Stripe payment is not completed yet.', payment: publicPayment(payment) });
+  }
+  const result = await markStripeSessionPaid(session);
+  if (!result) return res.status(409).json({ message: 'Stripe session amount or appointment does not match this booking.' });
+  return res.json({
+    appointment: result.appointment, payment: publicPayment(result.payment),
+    message: 'Payment successful. Your appointment is confirmed.',
+  });
 }));
 
 // SSLCommerz callbacks (form POST from gateway) -> redirect back to client.

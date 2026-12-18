@@ -50,7 +50,10 @@ auto-seeds on first run if it is empty.
 | `BETTER_AUTH_SECRET` | BetterAuth secret (sessions + JWT signing keys) | demo fallback (set in production!) |
 | `BETTER_AUTH_URL` | This server's own public URL (BetterAuth base URL) | `http://localhost:5000` |
 | `MONGODB_URI` | MongoDB connection string; empty = demo mode. DB name falls back to `caresync_db` | — |
-| `SSLCOMMERZ_STORE_ID` / `SSLCOMMERZ_STORE_PASSWORD` | SSLCommerz store credentials; empty = demo payment | — |
+| `STRIPE_SECRET_KEY` | Stripe TEST secret key (`sk_test_...`); set = Stripe Checkout | — |
+| `STRIPE_WEBHOOK_SECRET` | Optional Stripe webhook signing secret | — |
+| `PAYMENT_PROVIDER` | Optional override: `stripe` / `sslcommerz` / `demo` | auto |
+| `SSLCOMMERZ_STORE_ID` / `SSLCOMMERZ_STORE_PASSWORD` | SSLCommerz store credentials (kept ready to enable later) | — |
 | `SSLCOMMERZ_IS_LIVE` | `true` for live gateway, otherwise sandbox | `false` |
 | `GEMINI_API_KEY` | Gemini API key for AI triage; empty = keyword fallback | — |
 | `GEMINI_MODEL` | Gemini model name | `gemini-2.0-flash` |
@@ -78,8 +81,11 @@ Never commit real secrets — `.env` is git-ignored, only `.env.example` is trac
   injected from the JWT, never from the request body); overlapping slots are
   rejected; booked slots cannot be edited or deleted.
 - **Appointments & payments:** booking reserves the slot and starts payment —
-  **SSLCommerz** sandbox/live when configured (init + success/fail/cancel
-  callbacks with server-side validation), otherwise a built-in demo payment.
+  **Stripe Checkout** (test mode) when `STRIPE_SECRET_KEY` is set — session
+  creation in BDT, server-side verify on the success page, optional signed
+  webhook; **SSLCommerz** sandbox/live stays wired and takes over when its
+  keys are set (or `PAYMENT_PROVIDER=sslcommerz`); otherwise a labelled
+  demo payment. Provider order: override > Stripe > SSLCommerz > demo.
   Payment retry, patient cancellation (slot released), operator status flow
   Pending → Confirmed → In-Progress → Completed with prescription/notes/
   attendance.
