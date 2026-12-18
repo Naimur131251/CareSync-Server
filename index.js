@@ -976,3 +976,56 @@ async function sslCallback(req, res, outcome) {
 app.post('/api/payments/sslcommerz/success', wrap((req, res) => sslCallback(req, res, 'success')));
 app.post('/api/payments/sslcommerz/fail', wrap((req, res) => sslCallback(req, res, 'fail')));
 app.post('/api/payments/sslcommerz/cancel', wrap((req, res) => sslCallback(req, res, 'cancel')));
+
+app.get('/api/appointments/my', auth, requireRole('patient'), wrap(async (req, res) => {
+  const appointments = (await store.find('appointments', { patientId: req.user.id }))
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  return res.json({ appointments });
+}));
+
+app.get('/api/appointments/queue', auth, requireRole('operator'), wrap(async (req, res) => {
+  if (!req.user.doctorId) return res.json({ appointments: [] });
+  const appointments = (await store.find('appointments', { doctorId: req.user.doctorId }))
+    .sort((a, b) => `${a.date}${a.startTime}`.localeCompare(`${b.date}${b.startTime}`));
+  return res.json({ appointments });
+}));
+
+app.put('/api/appointments/:id/cancel', auth, requireRole('patient'), wrap(async (req, res) => {
+  const appointment = await store.byId('appointments', req.params.id);
+  if (!appointment) return res.status(404).json({ message: 'Appointment not found.' });
+  if (appointment.patientId !== req.user.id) return res.status(403).json({ message: 'This appointment belongs to another patient.' });
+  if (!['Pending', 'Confirmed'].includes(appointment.status)) {
+    return res.status(409).json({ message: `A ${appointment.status} appointment cannot be cancelled.` });
+  }
+  const updated = await store.update('appointments', appointment.id, { status: 'Cancelled' });
+  if (appointment.slotId) await store.update('slots', appointment.slotId, { status: 'available' });
+  return res.json({ appointment: updated, message: 'Appointment cancelled and slot released.' });
+}));
+
+app.put('/api/appointments/:id/status', auth, requireRole('operator'), wrap(async (req, res) => {
+  const appointment = await store.byId('appointments', req.params.id);
+  if (!appointment) return res.status(404).json({ message: 'Appointment not found.' });
+  if (appointment.doctorId !== req.user.doctorId) return res.status(403).json({ message: 'This appointment belongs to another doctor.' });
+  const { status, attendance, prescription, notes } = req.body || {};
+  const patch = {};
+  if (status !== undefined && status !== appointment.status) {
+    const rank = { Pending: 0, Confirmed: 1, 'In-Progress': 2, Completed: 3 };
+    if (!(status in rank)) return res.status(400).json({ message: 'Status must be Pending, Confirmed, In-Progress or Completed.' });
+    if (appointment.status === 'Cancelled' || rank[status] < rank[appointment.status]) {
+      return res.status(409).json({ message: `Cannot move appointment from ${appointment.status} to ${status}.` });
+    }
+    patch.status = status;
+  }
+  if (attendance !== undefined) patch.attendance = attendance;
+  if (prescription !== undefined) patch.prescription = prescription;
+  if (notes !== undefined) patch.notes = notes;
+  const updated = await store.update('appointments', appointment.id, patch);
+  return res.json({ appointment: updated, message: 'Appointment updated successfully.' });
+}));
+
+app.get('/api/payments/my', auth, requireRole('patient'), wrap(async (req, res) => {
+  const payments = (await store.find('payments', { patientId: req.user.id }))
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    .map(publicPayment);
+  return res.json({ payments });
+}));
