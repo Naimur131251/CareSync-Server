@@ -855,3 +855,86 @@ async function createPaymentFor(req, appointment) {
   const { paymentUrl, mode: payMode } = await initPayment(req, updatedAppointment, payment);
   return { appointment: updatedAppointment, payment: publicPayment(payment), paymentUrl, mode: payMode };
 }
+
+// ---------------------------------------------------------------- appointments
+app.post('/api/appointments', auth, requireRole('patient'), wrap(async (req, res) => {
+  const { slotId, symptoms = '' } = req.body || {};
+  const patientPhone = String(req.body?.phone || req.body?.patientPhone || '').trim();
+  if (!slotId) return res.status(400).json({ message: 'slotId is required.' });
+  if (!patientPhone) return res.status(400).json({ message: 'Phone number is required to book an appointment.' });
+  if (patientPhone.replace(/\D/g, '').length < 11) return res.status(400).json({ message: 'Please provide a valid phone number (at least 11 digits).' });
+  if (!String(symptoms).trim()) return res.status(400).json({ message: 'Please describe your symptoms — this field is required.' });
+  const slot = await store.byId('slots', slotId);
+  if (!slot) return res.status(404).json({ message: 'Slot not found.' });
+  // Challenge 2: double-booking guard.
+  const doctorAppointments = await store.find('appointments', { doctorId: slot.doctorId, date: slot.date, startTime: slot.startTime });
+  const activeClash = doctorAppointments.some((a) => ['Pending', 'Confirmed', 'In-Progress'].includes(a.status));
+  if (slot.status === 'booked' || activeClash || slot.date < todayStr(0)) {
+    return res.status(409).json({ message: 'This slot has just been booked by another patient. Please choose another slot.' });
+  }
+  const doctor = await store.byId('doctors', slot.doctorId);
+  if (!doctor) return res.status(404).json({ message: 'Doctor not found.' });
+  const appointment = await store.insert('appointments', {
+    patientId: req.user.id, patientName: req.user.name, patientEmail: req.user.email, patientPhone,
+    doctorId: doctor.id, doctorName: doctor.name, department: doctor.department,
+    clinic: slot.clinic || doctor.clinic, bmdc: doctor.bmdc, slotId: slot.id,
+    date: slot.date, startTime: slot.startTime, endTime: slot.endTime, mode: slot.mode,
+    fee: slot.fee, status: 'Pending', paymentStatus: 'Unpaid',
+    symptoms: String(symptoms).trim(), prescription: '', notes: '', attendance: '',
+    transactionId: '', createdAt: new Date().toISOString(),
+  });
+  await store.update('slots', slot.id, { status: 'booked' }); // reserve the slot
+  try {
+    const result = await createPaymentFor(req, appointment);
+    return res.status(201).json(result);
+  } catch (err) {
+    return res.status(502).json({ message: `Appointment reserved but payment initiation failed: ${err.message}`, appointment });
+  }
+}));
+
+app.post('/api/payments/retry', auth, requireRole('patient'), wrap(async (req, res) => {
+  const appointment = await store.byId('appointments', req.body.appointmentId);
+  if (!appointment) return res.status(404).json({ message: 'Appointment not found.' });
+  if (appointment.patientId !== req.user.id) return res.status(403).json({ message: 'This appointment belongs to another patient.' });
+  if (appointment.status !== 'Pending' || appointment.paymentStatus !== 'Unpaid') {
+    return res.status(409).json({ message: 'Only a pending, unpaid appointment can be retried for payment.' });
+  }
+  try {
+    const result = await createPaymentFor(req, appointment);
+    return res.json(result);
+  } catch (err) {
+    return res.status(502).json({ message: `Payment initiation failed: ${err.message}`, appointment });
+  }
+}));
+
+app.post('/api/payments/demo/confirm', auth, requireRole('patient'), wrap(async (req, res) => {
+  const { transactionId, outcome } = req.body || {};
+  if (!['success', 'fail', 'cancel'].includes(outcome)) {
+    return res.status(400).json({ message: 'Outcome must be success, fail or cancel.' });
+  }
+  const payment = await store.findOne('payments', { transactionId });
+  if (!payment) return res.status(404).json({ message: 'Payment not found.' });
+  if (payment.patientId !== req.user.id) return res.status(403).json({ message: 'This payment belongs to another patient.' });
+  const appointment = await store.byId('appointments', payment.appointmentId);
+  if (!appointment) return res.status(404).json({ message: 'Appointment not found.' });
+  if (payment.status === 'Paid') {
+    return res.json({ appointment, payment: publicPayment(payment), message: 'Payment already completed.' });
+  }
+  let updatedPayment;
+  let updatedAppointment = appointment;
+  let message;
+  if (outcome === 'success') {
+    updatedPayment = await store.update('payments', payment.id, { status: 'Paid' });
+    updatedAppointment = await store.update('appointments', appointment.id, {
+      status: 'Confirmed', paymentStatus: 'Paid', transactionId: payment.transactionId,
+    });
+    message = 'Payment successful. Your appointment is confirmed.';
+  } else if (outcome === 'fail') {
+    updatedPayment = await store.update('payments', payment.id, { status: 'Failed' });
+    message = 'Payment failed. Your slot is still reserved — please retry payment.';
+  } else {
+    updatedPayment = await store.update('payments', payment.id, { status: 'Cancelled' });
+    message = 'Payment cancelled. Your slot is still reserved — you can pay later from My Appointments.';
+  }
+  return res.json({ appointment: updatedAppointment, payment: publicPayment(updatedPayment), message });
+}));
