@@ -809,3 +809,49 @@ app.delete('/api/slots/:id', auth, requireRole('operator', 'admin'), wrap(async 
   await store.remove('slots', slot.id);
   return res.json({ message: 'Slot deleted successfully.' });
 }));
+
+// ---------------------------------------------------------------- payments init
+async function initPayment(req, appointment, payment) {
+  if (!sslConfigured()) {
+    return {
+      paymentUrl: `${CLIENT_URL}/payment/demo?txn=${payment.transactionId}&appointment=${appointment.id}`,
+      mode: 'demo',
+    };
+  }
+  const base = process.env.SERVER_URL || `${req.protocol}://${req.get('host')}`;
+  const form = new URLSearchParams({
+    store_id: SSL.storeId, store_passwd: SSL.storePassword,
+    total_amount: String(payment.amount), currency: 'BDT', tran_id: payment.transactionId,
+    success_url: `${base}/api/payments/sslcommerz/success`,
+    fail_url: `${base}/api/payments/sslcommerz/fail`,
+    cancel_url: `${base}/api/payments/sslcommerz/cancel`,
+    cus_name: appointment.patientName, cus_email: appointment.patientEmail,
+    cus_add1: 'Dhaka', cus_city: 'Dhaka', cus_country: 'Bangladesh', cus_phone: '01700000000',
+    shipping_method: 'NO', num_of_item: '1',
+    product_name: `Doctor consultation with ${appointment.doctorName}`,
+    product_category: 'Healthcare', product_profile: 'general',
+  });
+  const response = await fetch(`${sslBase()}/gwprocess/v4/api.php`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: form,
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!data.GatewayPageURL) {
+    throw new Error(data.failedreason || 'SSLCommerz session initiation failed.');
+  }
+  return { paymentUrl: data.GatewayPageURL, mode: 'sslcommerz' };
+}
+
+async function createPaymentFor(req, appointment) {
+  const payment = await store.insert('payments', {
+    transactionId: newTxn(), appointmentId: appointment.id,
+    patientId: appointment.patientId, patientName: appointment.patientName,
+    doctorName: appointment.doctorName, doctorId: appointment.doctorId,
+    amount: appointment.fee, status: 'Unpaid',
+    method: sslConfigured() ? 'SSLCommerz' : 'Demo', createdAt: new Date().toISOString(),
+  });
+  const updatedAppointment = await store.update('appointments', appointment.id, { transactionId: payment.transactionId });
+  const { paymentUrl, mode: payMode } = await initPayment(req, updatedAppointment, payment);
+  return { appointment: updatedAppointment, payment: publicPayment(payment), paymentUrl, mode: payMode };
+}
