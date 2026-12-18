@@ -729,3 +729,51 @@ app.get('/api/stats', wrap(async (req, res) => {
   ]);
   return res.json({ consultations: 10240, satisfaction: 98.4, doctors, clinics, departments });
 }));
+
+// ---------------------------------------------------------------- slots
+const sortSlots = (slots) => slots.sort((a, b) => `${a.date}${a.startTime}`.localeCompare(`${b.date}${b.startTime}`));
+
+app.get('/api/slots', wrap(async (req, res) => {
+  let slots = (await store.find('slots', { status: 'available' })).filter((s) => s.date >= todayStr(0));
+  if (req.query.doctorId) slots = slots.filter((s) => s.doctorId === req.query.doctorId);
+  if (req.query.date) slots = slots.filter((s) => s.date === req.query.date);
+  return res.json({ slots: sortSlots(slots) });
+}));
+
+app.get('/api/slots/my', auth, requireRole('operator'), wrap(async (req, res) => {
+  if (!req.user.doctorId) return res.json({ slots: [] });
+  const slots = (await store.find('slots', { doctorId: req.user.doctorId }))
+    .filter((s) => s.date >= todayStr(0));
+  return res.json({ slots: sortSlots(slots) });
+}));
+
+async function validateSlotInput(body, doctorId, excludeSlotId = null) {
+  const { date, startTime, endTime, fee, mode: slotMode } = body;
+  if (!isValidDateStr(date)) return { error: 'A valid date (YYYY-MM-DD) is required.' };
+  if (date < todayStr(0)) return { error: 'Slot date cannot be in the past.' };
+  if (!isValidTime(startTime) || !isValidTime(endTime)) return { error: 'Start and end times must be in HH:MM format.' };
+  if (endTime <= startTime) return { error: 'End time must be after start time.' };
+  if (fee !== undefined && (Number.isNaN(Number(fee)) || Number(fee) <= 0)) return { error: 'Fee must be a positive amount.' };
+  if (slotMode !== undefined && !['In-Person', 'Online'].includes(slotMode)) return { error: 'Mode must be In-Person or Online.' };
+  const sameDay = await store.find('slots', { doctorId, date });
+  const clash = sameDay.find((s) => s.id !== excludeSlotId && overlaps(startTime, endTime, s.startTime, s.endTime));
+  if (clash) return { error: `This overlaps your existing slot ${clash.startTime}–${clash.endTime} on ${date}. Please choose a different time.` };
+  return { value: { date, startTime, endTime, fee: fee !== undefined ? Number(fee) : undefined, mode: slotMode } };
+}
+
+app.post('/api/slots', auth, requireRole('operator'), wrap(async (req, res) => {
+  // doctorId / doctorName / clinic are auto-injected from the JWT user's
+  // linked doctor profile — never trusted from the request body.
+  const doctor = req.user.doctorId ? await store.byId('doctors', req.user.doctorId) : null;
+  if (!doctor) return res.status(403).json({ message: 'No doctor profile is linked to your account yet.' });
+  const { error, value } = await validateSlotInput(req.body || {}, doctor.id);
+  if (error) return res.status(409).json({ message: error });
+  const slot = await store.insert('slots', {
+    doctorId: doctor.id, doctorName: doctor.name, clinic: doctor.clinic,
+    date: value.date, startTime: value.startTime, endTime: value.endTime,
+    fee: value.fee !== undefined ? value.fee : doctor.fee,
+    mode: value.mode || 'In-Person', status: 'available',
+  });
+  return res.status(201).json({ slot, message: 'Slot created successfully.' });
+}));
+
