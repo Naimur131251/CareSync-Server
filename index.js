@@ -694,3 +694,38 @@ app.get('/api/doctors', wrap(async (req, res) => {
   const paged = doctors.slice((page - 1) * limit, page * limit);
   return res.json({ doctors: paged, total, page, pages: Math.max(1, Math.ceil(total / limit)) });
 }));
+
+app.get('/api/doctors/featured', wrap(async (req, res) => {
+  const doctors = (await store.find('doctors', { status: 'approved' }))
+    .sort((a, b) => b.rating - a.rating || b.reviewsCount - a.reviewsCount)
+    .slice(0, 6);
+  return res.json({ doctors });
+}));
+
+app.get('/api/doctors/:id', wrap(async (req, res) => {
+  const doctor = await store.byId('doctors', req.params.id);
+  if (!doctor || doctor.status !== 'approved') return res.status(404).json({ message: 'Doctor not found.' });
+  const slots = (await store.find('slots', { doctorId: doctor.id, status: 'available' }))
+    .filter((s) => s.date >= todayStr(0))
+    .sort((a, b) => `${a.date}${a.startTime}`.localeCompare(`${b.date}${b.startTime}`));
+  const reviews = (await store.find('reviews', { doctorId: doctor.id }))
+    .sort((a, b) => b.date.localeCompare(a.date));
+  return res.json({ doctor, slots, reviews });
+}));
+
+app.get('/api/departments', wrap(async (req, res) => {
+  const [departments, doctors] = await Promise.all([store.all('departments'), store.find('doctors', { status: 'approved' })]);
+  return res.json({
+    departments: departments.map((d) => ({ ...d, doctorCount: doctors.filter((doc) => doc.department === d.name).length })),
+  });
+}));
+
+app.get('/api/clinics', wrap(async (req, res) => res.json({ clinics: await store.all('clinics') })));
+app.get('/api/testimonials', wrap(async (req, res) => res.json({ testimonials: await store.all('testimonials') })));
+
+app.get('/api/stats', wrap(async (req, res) => {
+  const [doctors, clinics, departments] = await Promise.all([
+    store.count('doctors', { status: 'approved' }), store.count('clinics'), store.count('departments'),
+  ]);
+  return res.json({ consultations: 10240, satisfaction: 98.4, doctors, clinics, departments });
+}));
