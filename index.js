@@ -633,3 +633,64 @@ app.get('/api/auth/google/callback', wrap(async (req, res) => {
     return res.redirect(`${CLIENT_URL}/auth/callback?error=google_auth_failed`);
   }
 }));
+
+// ---------------------------------------------------------------- public catalogue
+app.get('/api/doctors', wrap(async (req, res) => {
+  const search = (req.query.search || '').trim();
+  const department = (req.query.department || '').trim();
+  const location = (req.query.location || '').trim();
+  const minFee = req.query.minFee !== undefined && req.query.minFee !== '' ? Number(req.query.minFee) : null;
+  const maxFee = req.query.maxFee !== undefined && req.query.maxFee !== '' ? Number(req.query.maxFee) : null;
+  const sort = req.query.sort || 'rating';
+  const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+  const limit = Math.min(50, Math.max(1, parseInt(req.query.limit, 10) || 9));
+
+  if (mode === 'mongodb') {
+    // Challenge 4 (Mongo path): compound filter + sort + skip/limit pagination.
+    const filter = { status: 'approved' };
+    if (department) filter.department = { $regex: `^${escapeRegex(department)}$`, $options: 'i' };
+    if (minFee !== null || maxFee !== null) {
+      filter.fee = {};
+      if (minFee !== null) filter.fee.$gte = minFee;
+      if (maxFee !== null) filter.fee.$lte = maxFee;
+    }
+    const and = [];
+    if (search) {
+      const rx = { $regex: escapeRegex(search), $options: 'i' };
+      and.push({ $or: [{ name: rx }, { department: rx }, { specialty: rx }, { clinic: rx }, { city: rx }] });
+    }
+    if (location) {
+      const rx = { $regex: escapeRegex(location), $options: 'i' };
+      and.push({ $or: [{ city: rx }, { location: rx }, { clinic: rx }] });
+    }
+    if (and.length) filter.$and = and;
+    const sortSpec = { rating: { rating: -1 }, feeAsc: { fee: 1 }, feeDesc: { fee: -1 }, name: { name: 1 } }[sort] || { rating: -1 };
+    const total = await db.collection('doctors').countDocuments(filter);
+    const doctors = (await db.collection('doctors').find(filter).sort(sortSpec).skip((page - 1) * limit).limit(limit).toArray()).map(toApi);
+    return res.json({ doctors, total, page, pages: Math.max(1, Math.ceil(total / limit)) });
+  }
+
+  // Demo path: equivalent filtering / sorting / slicing in memory.
+  let doctors = (await store.all('doctors')).filter((d) => d.status === 'approved');
+  if (search) {
+    const q = search.toLowerCase();
+    doctors = doctors.filter((d) => [d.name, d.department, d.specialty, d.clinic, d.city].some((v) => v.toLowerCase().includes(q)));
+  }
+  if (department) doctors = doctors.filter((d) => d.department.toLowerCase() === department.toLowerCase());
+  if (location) {
+    const q = location.toLowerCase();
+    doctors = doctors.filter((d) => [d.city, d.location, d.clinic].some((v) => v.toLowerCase().includes(q)));
+  }
+  if (minFee !== null) doctors = doctors.filter((d) => d.fee >= minFee);
+  if (maxFee !== null) doctors = doctors.filter((d) => d.fee <= maxFee);
+  const sorters = {
+    rating: (a, b) => b.rating - a.rating,
+    feeAsc: (a, b) => a.fee - b.fee,
+    feeDesc: (a, b) => b.fee - a.fee,
+    name: (a, b) => a.name.localeCompare(b.name),
+  };
+  doctors.sort(sorters[sort] || sorters.rating);
+  const total = doctors.length;
+  const paged = doctors.slice((page - 1) * limit, page * limit);
+  return res.json({ doctors: paged, total, page, pages: Math.max(1, Math.ceil(total / limit)) });
+}));
