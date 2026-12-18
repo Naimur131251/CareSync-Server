@@ -579,3 +579,57 @@ app.put('/api/auth/profile', auth, wrap(async (req, res) => {
   const user = await store.update('users', req.user.id, patch);
   return res.json({ user: publicUser(user) });
 }));
+
+// Google OAuth (real server-side flow, env-gated)
+app.get('/api/auth/google/status', (req, res) => res.json({ enabled: googleConfigured() }));
+
+app.get('/api/auth/google', (req, res) => {
+  if (!googleConfigured()) {
+    return res.status(501).json({ message: 'Google sign-in is not configured on this server. Set GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET and GOOGLE_REDIRECT_URI.' });
+  }
+  const params = new URLSearchParams({
+    client_id: GOOGLE.clientId, redirect_uri: GOOGLE.redirectUri,
+    response_type: 'code', scope: 'openid email profile',
+    access_type: 'offline', prompt: 'select_account',
+  });
+  return res.redirect(`https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`);
+});
+
+app.get('/api/auth/google/callback', wrap(async (req, res) => {
+  if (!googleConfigured()) {
+    return res.status(501).json({ message: 'Google sign-in is not configured on this server.' });
+  }
+  const { code } = req.query;
+  if (!code) return res.redirect(`${CLIENT_URL}/auth/callback?error=missing_code`);
+  try {
+    const tokenRes = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        code, client_id: GOOGLE.clientId, client_secret: GOOGLE.clientSecret,
+        redirect_uri: GOOGLE.redirectUri, grant_type: 'authorization_code',
+      }),
+    });
+    const tokenData = await tokenRes.json();
+    if (!tokenRes.ok || !tokenData.access_token) throw new Error('token exchange failed');
+    const profileRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${tokenData.access_token}` },
+    });
+    const profile = await profileRes.json();
+    if (!profileRes.ok || !profile.email) throw new Error('profile fetch failed');
+    const email = String(profile.email).toLowerCase();
+    let user = await store.findOne('users', { email });
+    if (!user) {
+      user = await store.insert('users', {
+        name: profile.name || email.split('@')[0], email,
+        password: bcrypt.hashSync(crypto.randomUUID(), 10), role: 'patient',
+        image: profile.picture || 'https://i.pravatar.cc/300?img=11',
+        bio: '', phone: '', doctorId: null,
+      });
+    }
+    return res.redirect(`${CLIENT_URL}/auth/callback?token=${signToken(user)}`);
+  } catch (err) {
+    console.error('Google OAuth callback failed:', err.message);
+    return res.redirect(`${CLIENT_URL}/auth/callback?error=google_auth_failed`);
+  }
+}));
