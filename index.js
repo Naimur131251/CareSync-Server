@@ -938,3 +938,41 @@ app.post('/api/payments/demo/confirm', auth, requireRole('patient'), wrap(async 
   }
   return res.json({ appointment: updatedAppointment, payment: publicPayment(updatedPayment), message });
 }));
+
+// SSLCommerz callbacks (form POST from gateway) -> redirect back to client.
+async function sslCallback(req, res, outcome) {
+  const tranId = req.body.tran_id || req.body.tranId || req.query.txn || '';
+  const payment = tranId ? await store.findOne('payments', { transactionId: tranId }) : null;
+  let finalOutcome = outcome;
+  if (payment && outcome === 'success') {
+    let valid = false;
+    try {
+      const params = new URLSearchParams({
+        val_id: req.body.val_id || '', store_id: SSL.storeId,
+        store_passwd: SSL.storePassword, format: 'json',
+      });
+      const vRes = await fetch(`${sslBase()}/validator/api/validationserverAPI.php?${params.toString()}`);
+      const vData = await vRes.json().catch(() => ({}));
+      valid = ['VALID', 'VALIDATED'].includes(vData.status)
+        && String(vData.tran_id) === String(tranId)
+        && Math.abs(Number(vData.amount) - Number(payment.amount)) < 0.01;
+    } catch { valid = false; }
+    if (valid) {
+      await store.update('payments', payment.id, { status: 'Paid' });
+      await store.update('appointments', payment.appointmentId, {
+        status: 'Confirmed', paymentStatus: 'Paid', transactionId: tranId,
+      });
+    } else {
+      await store.update('payments', payment.id, { status: 'Failed' });
+      finalOutcome = 'fail';
+    }
+  } else if (payment && outcome === 'fail') {
+    await store.update('payments', payment.id, { status: 'Failed' });
+  } else if (payment && outcome === 'cancel') {
+    await store.update('payments', payment.id, { status: 'Cancelled' });
+  }
+  return res.redirect(`${CLIENT_URL}/payment/${finalOutcome}?txn=${encodeURIComponent(tranId)}`);
+}
+app.post('/api/payments/sslcommerz/success', wrap((req, res) => sslCallback(req, res, 'success')));
+app.post('/api/payments/sslcommerz/fail', wrap((req, res) => sslCallback(req, res, 'fail')));
+app.post('/api/payments/sslcommerz/cancel', wrap((req, res) => sslCallback(req, res, 'cancel')));
