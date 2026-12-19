@@ -1900,7 +1900,7 @@ app.post('/api/ai/chat', wrap(async (req, res) => {
     .sort((a, b) => b.rating - a.rating).slice(0, 3);
   return res.json({
     reply: result.reply, department: result.department, doctors,
-    disclaimer: isBangla(message) ? DISCLAIMER_BN : DISCLAIMER, mode: aiMode,
+    disclaimer: (isBangla(message) || isBanglish(message)) ? DISCLAIMER_BN : DISCLAIMER, mode: aiMode,
   });
 }));
 
