@@ -1815,16 +1815,16 @@ app.post('/api/contact', wrap(async (req, res) => {
 const DISCLAIMER = 'ShebaSlot AI provides general guidance only and does not replace professional medical advice, diagnosis or treatment. Always consult a qualified doctor for your condition.';
 
 const TRIAGE_RULES = [
-  { department: 'Cardiology', keywords: ['chest', 'heart', 'breath', 'palpitation', 'blood pressure', 'bp ', 'বুক ব্যথা', 'বুকে ব্যথা', 'বুক ধড়ফড়', 'শ্বাসকষ্ট', 'হার্ট', 'রক্তচাপ'], emergency: true },
-  { department: 'Neurology', keywords: ['headache', 'migraine', 'seizure', 'numb', 'dizziness', 'memory', 'nerve', 'মাথা ব্যথা', 'মাথাব্যথা', 'মাইগ্রেন', 'মাথা ঘোরা', 'খিঁচুনি', 'অবশ'] },
-  { department: 'Pediatrics', keywords: ['child', 'baby', 'kid', 'infant', 'toddler', 'my son', 'my daughter', 'বাচ্চা', 'শিশু', 'আমার ছেলে', 'আমার মেয়ে', 'নবজাতক'] },
-  { department: 'Dermatology', keywords: ['skin', 'rash', 'acne', 'itch', 'eczema', 'hair fall', 'চুলকানি', 'র‍্যাশ', 'ব্রণ', 'চামড়া', 'ত্বক', 'চুল পড়া'] },
-  { department: 'Orthopedics', keywords: ['bone', 'joint', 'knee', 'back pain', 'fracture', 'shoulder', 'neck pain', 'হাঁটু ব্যথা', 'কোমর ব্যথা', 'পিঠ ব্যথা', 'ঘাড় ব্যথা', 'হাড়', 'জয়েন্ট', 'ভাঙা'] },
-  { department: 'Ophthalmology', keywords: ['eye', 'vision', 'blurry', 'cataract', 'চোখ', 'দৃষ্টি', 'ঝাপসা'] },
-  { department: 'Dentistry', keywords: ['tooth', 'dental', 'gum', 'teeth', 'দাঁত ব্যথা', 'দাঁত', 'মাড়ি'] },
-  { department: 'Gastroenterology', keywords: ['stomach', 'gastric', 'acidity', 'digestion', 'liver', 'abdomen', 'পেট ব্যথা', 'পেটে ব্যথা', 'গ্যাস্ট্রিক', 'অ্যাসিডিটি', 'বমি', 'ডায়রিয়া', 'লিভার'] },
-  { department: 'Gynecology', keywords: ['pregnan', 'period', 'menstrual', 'gyne', 'fertility', 'গর্ভবতী', 'গর্ভাবস্থা', 'মাসিক', 'পিরিয়ড'] },
-  { department: 'General Medicine', keywords: ['fever', 'cough', 'cold', 'flu', 'weak', 'tired', 'জ্বর', 'কাশি', 'সর্দি', 'শরীর ব্যথা', 'দুর্বল', 'ঠান্ডা লাগা'] },
+  { department: 'Cardiology', keywords: ['buke betha','buk betha','sas kosto','shas kosto','buk dhorfor','heart betha', 'chest', 'heart', 'breath', 'palpitation', 'blood pressure', 'bp ', 'বুক ব্যথা', 'বুকে ব্যথা', 'বুক ধড়ফড়', 'শ্বাসকষ্ট', 'হার্ট', 'রক্তচাপ'], emergency: true },
+  { department: 'Neurology', keywords: ['matha betha','matha ghora','khichuni','migraine ache', 'headache', 'migraine', 'seizure', 'numb', 'dizziness', 'memory', 'nerve', 'মাথা ব্যথা', 'মাথাব্যথা', 'মাইগ্রেন', 'মাথা ঘোরা', 'খিঁচুনি', 'অবশ'] },
+  { department: 'Pediatrics', keywords: ['baccha','shishu','amar chele','amar meye','nobojatok', 'child', 'baby', 'kid', 'infant', 'toddler', 'my son', 'my daughter', 'বাচ্চা', 'শিশু', 'আমার ছেলে', 'আমার মেয়ে', 'নবজাতক'] },
+  { department: 'Dermatology', keywords: ['chulkani','rash utheche','bron','chamra','chul pora','skin e', 'skin', 'rash', 'acne', 'itch', 'eczema', 'hair fall', 'চুলকানি', 'র‍্যাশ', 'ব্রণ', 'চামড়া', 'ত্বক', 'চুল পড়া'] },
+  { department: 'Orthopedics', keywords: ['hatu betha','komor betha','pith betha','ghar betha','har betha','joint betha', 'bone', 'joint', 'knee', 'back pain', 'fracture', 'shoulder', 'neck pain', 'হাঁটু ব্যথা', 'কোমর ব্যথা', 'পিঠ ব্যথা', 'ঘাড় ব্যথা', 'হাড়', 'জয়েন্ট', 'ভাঙা'] },
+  { department: 'Ophthalmology', keywords: ['chokh betha','chokhe','jhabsa dekhi','chokh lal', 'eye', 'vision', 'blurry', 'cataract', 'চোখ', 'দৃষ্টি', 'ঝাপসা'] },
+  { department: 'Dentistry', keywords: ['dat betha','daat betha','mari betha','dat e betha', 'tooth', 'dental', 'gum', 'teeth', 'দাঁত ব্যথা', 'দাঁত', 'মাড়ি'] },
+  { department: 'Gastroenterology', keywords: ['pete betha','pet betha','bomi','gastric','acidity hocche','diarrhea','patla paykhana','pet kharap', 'stomach', 'gastric', 'acidity', 'digestion', 'liver', 'abdomen', 'পেট ব্যথা', 'পেটে ব্যথা', 'গ্যাস্ট্রিক', 'অ্যাসিডিটি', 'বমি', 'ডায়রিয়া', 'লিভার'] },
+  { department: 'Gynecology', keywords: ['gorbhoboti','masik','period hocche na','period e', 'pregnan', 'period', 'menstrual', 'gyne', 'fertility', 'গর্ভবতী', 'গর্ভাবস্থা', 'মাসিক', 'পিরিয়ড'] },
+  { department: 'General Medicine', keywords: ['jor','kashi','sordi','shorir betha','durbol lage','thanda legeche','ga betha', 'fever', 'cough', 'cold', 'flu', 'weak', 'tired', 'জ্বর', 'কাশি', 'সর্দি', 'শরীর ব্যথা', 'দুর্বল', 'ঠান্ডা লাগা'] },
 ];
 
 const DEPARTMENT_BN = {
@@ -1835,12 +1835,13 @@ const DEPARTMENT_BN = {
 };
 const DISCLAIMER_BN = 'ShebaSlot AI শুধু সাধারণ ধারণা দেয় — এটি পেশাদার চিকিৎসা পরামর্শ, রোগ নির্ণয় বা চিকিৎসার বিকল্প নয়। আপনার অবস্থার জন্য অবশ্যই একজন যোগ্য ডাক্তারের পরামর্শ নিন।';
 const isBangla = (text) => /[\u0980-\u09FF]/.test(String(text || ''));
+const isBanglish = (text) => /\b(amar|ami|hocche|hoche|ache|lagche|lage|betha|jor|kashi|sordi|bomi|pete|buke|matha|shorir|dhore|kore|na|nai|khub|onek|din)\b/i.test(String(text || '')) && /\b(betha|jor|kashi|sordi|bomi|hocche|lagche|amar)\b/i.test(String(text || ''));
 
 function triageFallback(message) {
   const text = ` ${String(message).toLowerCase()} `;
   const rule = TRIAGE_RULES.find((r) => r.keywords.some((k) => text.includes(k)));
   const department = rule ? rule.department : 'General Medicine';
-  if (isBangla(message)) {
+  if (isBangla(message) || isBanglish(message)) {
     const emergency = rule?.emergency
       ? '⚠️ বুক ব্যথা বা শ্বাসকষ্ট জরুরি অবস্থা হতে পারে। ব্যথা বেশি হলে, হাত/চোয়ালে ছড়ালে বা মাথা ঘুরলে দেরি না করে 999 নম্বরে কল করুন অথবা কাছের হাসপাতালের জরুরি বিভাগে যান — অনলাইন অ্যাপয়েন্টমেন্টের জন্য অপেক্ষা করবেন না। '
       : '';
