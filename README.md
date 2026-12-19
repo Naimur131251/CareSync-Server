@@ -11,7 +11,7 @@ This repository is the **backend API**: a single-file Express server
 mode** with zero configuration on in-memory seeded data.
 
 - **Live API:** https://caresync-server-mlr2.onrender.com
-- **Live client:** https://caresync-client-eosin.vercel.app
+- **Live client:** https://shebaslot.vercel.app
 - **Health check:** `GET /api/health` → `{ ok: true, service: "ShebaSlot API", mode: "demo" | "mongodb" }`
 
 ## Test credentials (seeded)
